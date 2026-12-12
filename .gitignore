@@ -1,0 +1,32 @@
+# Python & virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Wallets & secret keys
+alice.json
+bob.json
+*wallet*.json
+*.pem
+*.key
+
+# TLS certificates & CA state
+certs/
+*.crt
+*.csr
+*.srl
+
+# Local node databases & runtime data
+testnet_data/
+data_node*/
+*.db
+*.db-wal
+*.db-shm
+
+# Compiled native binaries (rebuild per OS/arch via scripts/build_native.sh)
+localchain/native/*.dylib
+localchain/native/*.so
+
+# macOS metadata
+.DS_Store
