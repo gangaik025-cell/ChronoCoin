@@ -11,15 +11,20 @@ Suitable only for a **controlled private-LAN trial after matching the setup on e
 - **PoW (`randomx_pow_hash`):** `localchain/native/librandomx.{dylib,so}` (`ctypes`) running **RandomX** in light mode (256 MiB cache, JIT/HardAES) with a single fixed testnet seed (`localchain-randomx-v1`). Falls back to a 1 MiB BLAKE2b scratchpad if the native library is absent.
 - **Wallet Encryption:** `PBKDF2-HMAC-SHA256` (`600,000` iterations) + `AES-256-CBC` + `HMAC-SHA256` Encrypt-then-MAC (`0600` file permissions).
 
-## Reproducible Setup (macOS & Linux)
+## Reproducible Setup (macOS, Linux & Windows)
 
-Do **not** copy `.venv` or compiled `.dylib`/`.so` binaries across different machines. On each machine, install `git`, `python3`, and a C/C++ compiler (`clang++` or `g++`), then run:
+Do **not** copy `.venv` or compiled `.dylib`/`.so`/`.dll` binaries across different machines.
 
-```bash
-./scripts/build_native.sh
-```
+- **macOS / Linux:** Install `git`, `python3`, and `clang++` or `g++`, then run:
+  ```bash
+  ./scripts/build_native.sh
+  ```
+- **Windows (10/11):** Install Python 3.9+, Git for Windows (provides `git` and `openssl` on `PATH`), and Visual Studio C++ Build Tools, then run in PowerShell:
+  ```powershell
+  .\scripts\build_native.ps1
+  ```
 
-This creates `.venv`, installs pinned dependencies from `requirements.txt` (`coincurve==21.0.0`), and compiles `librandomx` and `liboqs` (`SIG_ml_dsa_65`) for that machine's OS and CPU architecture into `localchain/native/`.
+Both scripts create `.venv`, install `requirements.txt` (`coincurve==21.0.0`), and compile native RandomX and `liboqs` (`SIG_ml_dsa_65`) into `localchain/native/`.
 
 ## Critical Prototype Limitations
 

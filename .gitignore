@@ -24,9 +24,10 @@ data_node*/
 *.db-wal
 *.db-shm
 
-# Compiled native binaries (rebuild per OS/arch via scripts/build_native.sh)
+# Compiled native binaries (rebuild per OS/arch via scripts/build_native.sh or build_native.ps1)
 localchain/native/*.dylib
 localchain/native/*.so
+localchain/native/*.dll
 
 # macOS metadata
 .DS_Store

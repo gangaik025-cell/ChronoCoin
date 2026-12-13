@@ -4,11 +4,10 @@ Run ChronoCoin across 2–5 machines on a private LAN, Tailscale, or WireGuard n
 
 ## 0. Reproducible Setup on Each Machine
 
-Do **not** copy `.venv` or compiled `.dylib`/`.so` binaries between machines. On every machine, clone the repository and run:
+Do **not** copy `.venv` or compiled `.dylib`/`.so`/`.dll` binaries between machines. On every machine, clone the repository and build for that OS:
 
-```bash
-./scripts/build_native.sh
-```
+- **macOS / Linux:** `./scripts/build_native.sh`
+- **Windows (PowerShell, with VS C++ Build Tools + Git for Windows):** `.\scripts\build_native.ps1`
 
 ## 1. Generate Private Testnet TLS Certificates (Once)
 

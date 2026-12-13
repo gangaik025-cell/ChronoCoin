@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChronoCoin: peer-to-peer electronic-cash testnet</title>
+<meta name="description" content="ChronoCoin is a peer-to-peer electronic-cash testnet built on RandomX proof of work and upgradeable signatures, including post-quantum ML-DSA-65.">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="assets/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site"><div class="wrap">
+<a class="brand" href="index.html"><img src="assets/logo.png" alt="" width="38" height="38"><span>Chrono<b>Coin</b></span></a>
+<nav aria-label="Main"><ul>
+<li><a href="#how">How it works</a></li><li><a href="#crypto">Cryptography</a></li><li><a href="#specs">Specifications</a></li><li><a href="#roadmap">Roadmap</a></li><li><a href="whitepaper.html">Whitepaper</a></li>
+</ul></nav></div></header>
+
+<main id="main">
+<div class="hero2"><div class="wrap">
+<h1>Peer-to-peer electronic cash, built to evolve.</h1>
+<p class="sub">A public-source testnet where anyone can inspect the code and verify the chain, mined with RandomX and signed with upgradeable cryptography, including post-quantum ML-DSA-65.</p>
+<div class="btns">
+<a class="btn primary" href="downloads/ChronoCoin-Whitepaper-v0.3.docx" download>Download the whitepaper (.docx)</a>
+<a class="btn" href="https://github.com/gangaik025-cell/ChronoCoin">View source code</a>
+<a class="btn" href="#how">How it works</a>
+</div>
+<a class="whatis" href="#about"><i><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#39D6C5" stroke-width="2.4" aria-hidden="true"><path d="M12 4v15M5 12l7 7 7-7"/></svg></i>What is ChronoCoin?</a>
+</div><svg class="net" viewBox="0 0 1200 420" aria-hidden="true" focusable="false"><defs><clipPath id="rg"><polygon points="0,190 130,170 240,205 340,150 440,180 540,140 640,170 740,125 840,175 940,140 1060,185 1200,150 1200,420 0,420"/></clipPath></defs><line x1="70" y1="70" x2="300" y2="150" stroke="#D5DDE8" stroke-width="1.5"/><line x1="300" y1="150" x2="520" y2="60" stroke="#D5DDE8" stroke-width="1.5"/><line x1="520" y1="60" x2="700" y2="200" stroke="#D5DDE8" stroke-width="1.5"/><line x1="700" y1="200" x2="900" y2="90" stroke="#D5DDE8" stroke-width="1.5"/><line x1="900" y1="90" x2="1100" y2="120" stroke="#D5DDE8" stroke-width="1.5"/><line x1="300" y1="150" x2="180" y2="250" stroke="#D5DDE8" stroke-width="1.5"/><line x1="300" y1="150" x2="420" y2="260" stroke="#D5DDE8" stroke-width="1.5"/><line x1="520" y1="60" x2="420" y2="260" stroke="#D5DDE8" stroke-width="1.5"/><line x1="700" y1="200" x2="420" y2="260" stroke="#D5DDE8" stroke-width="1.5"/><line x1="700" y1="200" x2="620" y2="320" stroke="#D5DDE8" stroke-width="1.5"/><line x1="700" y1="200" x2="820" y2="300" stroke="#D5DDE8" stroke-width="1.5"/><line x1="900" y1="90" x2="820" y2="300" stroke="#D5DDE8" stroke-width="1.5"/><line x1="1100" y1="120" x2="820" y2="300" stroke="#D5DDE8" stroke-width="1.5"/><line x1="1100" y1="120" x2="1150" y2="260" stroke="#D5DDE8" stroke-width="1.5"/><line x1="820" y1="300" x2="1020" y2="330" stroke="#D5DDE8" stroke-width="1.5"/><line x1="1020" y1="330" x2="1150" y2="260" stroke="#D5DDE8" stroke-width="1.5"/><line x1="180" y1="250" x2="330" y2="350" stroke="#D5DDE8" stroke-width="1.5"/><line x1="420" y1="260" x2="330" y2="350" stroke="#D5DDE8" stroke-width="1.5"/><line x1="420" y1="260" x2="620" y2="320" stroke="#D5DDE8" stroke-width="1.5"/><line x1="620" y1="320" x2="820" y2="300" stroke="#D5DDE8" stroke-width="1.5"/><line x1="70" y1="70" x2="180" y2="250" stroke="#D5DDE8" stroke-width="1.5"/><polygon points="0,190 130,170 240,205 340,150 440,180 540,140 640,170 740,125 840,175 940,140 1060,185 1200,150 1200,420 0,420" fill="#101827"/><g clip-path="url(#rg)"><line x1="70" y1="70" x2="300" y2="150" stroke="#34425c" stroke-width="1.5"/><line x1="300" y1="150" x2="520" y2="60" stroke="#34425c" stroke-width="1.5"/><line x1="520" y1="60" x2="700" y2="200" stroke="#34425c" stroke-width="1.5"/><line x1="700" y1="200" x2="900" y2="90" stroke="#34425c" stroke-width="1.5"/><line x1="900" y1="90" x2="1100" y2="120" stroke="#34425c" stroke-width="1.5"/><line x1="300" y1="150" x2="180" y2="250" stroke="#34425c" stroke-width="1.5"/><line x1="300" y1="150" x2="420" y2="260" stroke="#34425c" stroke-width="1.5"/><line x1="520" y1="60" x2="420" y2="260" stroke="#34425c" stroke-width="1.5"/><line x1="700" y1="200" x2="420" y2="260" stroke="#34425c" stroke-width="1.5"/><line x1="700" y1="200" x2="620" y2="320" stroke="#34425c" stroke-width="1.5"/><line x1="700" y1="200" x2="820" y2="300" stroke="#34425c" stroke-width="1.5"/><line x1="900" y1="90" x2="820" y2="300" stroke="#34425c" stroke-width="1.5"/><line x1="1100" y1="120" x2="820" y2="300" stroke="#34425c" stroke-width="1.5"/><line x1="1100" y1="120" x2="1150" y2="260" stroke="#34425c" stroke-width="1.5"/><line x1="820" y1="300" x2="1020" y2="330" stroke="#34425c" stroke-width="1.5"/><line x1="1020" y1="330" x2="1150" y2="260" stroke="#34425c" stroke-width="1.5"/><line x1="180" y1="250" x2="330" y2="350" stroke="#34425c" stroke-width="1.5"/><line x1="420" y1="260" x2="330" y2="350" stroke="#34425c" stroke-width="1.5"/><line x1="420" y1="260" x2="620" y2="320" stroke="#34425c" stroke-width="1.5"/><line x1="620" y1="320" x2="820" y2="300" stroke="#34425c" stroke-width="1.5"/><line x1="70" y1="70" x2="180" y2="250" stroke="#34425c" stroke-width="1.5"/></g><circle cx="70" cy="70" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="70" cy="70" r="4" fill="#8a97ad"/><circle cx="300" cy="150" r="15" fill="none" stroke="#39D6C5" stroke-width="2"/><circle cx="300" cy="150" r="6" fill="#39D6C5"/><circle cx="520" cy="60" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="520" cy="60" r="4" fill="#8a97ad"/><circle cx="700" cy="200" r="15" fill="none" stroke="#39D6C5" stroke-width="2"/><circle cx="700" cy="200" r="6" fill="#39D6C5"/><circle cx="900" cy="90" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="900" cy="90" r="4" fill="#8a97ad"/><circle cx="1100" cy="120" r="15" fill="none" stroke="#39D6C5" stroke-width="2"/><circle cx="1100" cy="120" r="6" fill="#39D6C5"/><circle cx="180" cy="250" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="180" cy="250" r="4" fill="#8a97ad"/><circle cx="420" cy="260" r="15" fill="none" stroke="#39D6C5" stroke-width="2"/><circle cx="420" cy="260" r="6" fill="#39D6C5"/><circle cx="620" cy="320" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="620" cy="320" r="4" fill="#8a97ad"/><circle cx="820" cy="300" r="15" fill="none" stroke="#39D6C5" stroke-width="2"/><circle cx="820" cy="300" r="6" fill="#39D6C5"/><circle cx="1020" cy="330" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="1020" cy="330" r="4" fill="#8a97ad"/><circle cx="1150" cy="260" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="1150" cy="260" r="4" fill="#8a97ad"/><circle cx="330" cy="350" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="330" cy="350" r="4" fill="#8a97ad"/></svg>
+<div class="dark"><div class="wrap">
+<h2>Get a quick overview for</h2>
+<div class="dcards">
+<a class="dcard" href="#how"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="15" r="7"/><path d="M9 42c0-9 7-14 15-14s15 5 15 14"/></svg><strong>Beginners</strong><span>Learn more</span></a>
+<a class="dcard" href="#specs"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="9" y="9" width="30" height="22" rx="2"/><path d="M5 38h38M20 15l-5 5 5 5M28 15l5 5-5 5"/></svg><strong>Developers</strong><span>Learn more</span></a>
+<a class="dcard" href="#roadmap"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="12" r="5"/><circle cx="11" cy="36" r="5"/><circle cx="37" cy="36" r="5"/><path d="M21 16l-8 16M27 16l8 16M16 36h16"/></svg><strong>Node testers</strong><span>Learn more</span></a>
+</div></div></div>
+<div class="notch"></div>
+</div>
+
+<section class="gs" id="about" aria-labelledby="about-h"><div class="wrap">
+<h2 id="about-h">What is ChronoCoin?</h2>
+<div class="two">
+<div>
+<p class="big">ChronoCoin is a peer-to-peer electronic-cash system with no central authority: every node keeps its own copy of the public chain and checks every rule itself. <strong>The project source is published for inspection and community review.</strong> The network uses RandomX proof of work and versioned signatures, so new cryptography, including post-quantum ML-DSA-65, can be adopted as standards mature.</p>
+<ul class="feat"><li><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="17"/><path d="M15 25l7 7 12-14"/></svg>Anyone can verify the public chain</li><li><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="15" cy="24" r="8"/><path d="M23 24h20M36 24v8M42 24v6"/></svg>Versioned signatures: ECDSA and ML-DSA-65</li><li><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M17 14L7 24l10 10M31 14l10 10-10 10M27 9l-6 30"/></svg>Source code published for review</li></ul>
+</div>
+<svg viewBox="0 0 480 460" role="img" aria-label="A network of nodes around the ChronoCoin mark, each one checking the same public chain"><line x1="60" y1="110" x2="170" y2="60" stroke="#D5DDE8" stroke-width="1.5"/><line x1="170" y1="60" x2="330" y2="40" stroke="#D5DDE8" stroke-width="1.5"/><line x1="330" y1="40" x2="420" y2="150" stroke="#D5DDE8" stroke-width="1.5"/><line x1="420" y1="150" x2="440" y2="300" stroke="#D5DDE8" stroke-width="1.5"/><line x1="440" y1="300" x2="350" y2="410" stroke="#D5DDE8" stroke-width="1.5"/><line x1="350" y1="410" x2="190" y2="430" stroke="#D5DDE8" stroke-width="1.5"/><line x1="190" y1="430" x2="70" y2="330" stroke="#D5DDE8" stroke-width="1.5"/><line x1="70" y1="330" x2="40" y2="220" stroke="#D5DDE8" stroke-width="1.5"/><line x1="40" y1="220" x2="60" y2="110" stroke="#D5DDE8" stroke-width="1.5"/><line x1="170" y1="60" x2="300" y2="130" stroke="#D5DDE8" stroke-width="1.5"/><line x1="300" y1="130" x2="420" y2="150" stroke="#D5DDE8" stroke-width="1.5"/><line x1="150" y1="170" x2="60" y2="110" stroke="#D5DDE8" stroke-width="1.5"/><line x1="150" y1="170" x2="170" y2="60" stroke="#D5DDE8" stroke-width="1.5"/><line x1="150" y1="170" x2="240" y2="230" stroke="#D5DDE8" stroke-width="1.5"/><line x1="300" y1="130" x2="240" y2="230" stroke="#D5DDE8" stroke-width="1.5"/><line x1="360" y1="300" x2="240" y2="230" stroke="#D5DDE8" stroke-width="1.5"/><line x1="360" y1="300" x2="440" y2="300" stroke="#D5DDE8" stroke-width="1.5"/><line x1="360" y1="300" x2="350" y2="410" stroke="#D5DDE8" stroke-width="1.5"/><line x1="120" y1="300" x2="240" y2="230" stroke="#D5DDE8" stroke-width="1.5"/><line x1="120" y1="300" x2="70" y2="330" stroke="#D5DDE8" stroke-width="1.5"/><line x1="120" y1="300" x2="190" y2="430" stroke="#D5DDE8" stroke-width="1.5"/><line x1="330" y1="40" x2="300" y2="130" stroke="#D5DDE8" stroke-width="1.5"/><line x1="40" y1="220" x2="150" y2="170" stroke="#D5DDE8" stroke-width="1.5"/><circle cx="60" cy="110" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="60" cy="110" r="4" fill="#8a97ad"/><circle cx="170" cy="60" r="15" fill="none" stroke="#39D6C5" stroke-width="2"/><circle cx="170" cy="60" r="6" fill="#39D6C5"/><circle cx="330" cy="40" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="330" cy="40" r="4" fill="#8a97ad"/><circle cx="420" cy="150" r="15" fill="none" stroke="#39D6C5" stroke-width="2"/><circle cx="420" cy="150" r="6" fill="#39D6C5"/><circle cx="440" cy="300" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="440" cy="300" r="4" fill="#8a97ad"/><circle cx="350" cy="410" r="15" fill="none" stroke="#39D6C5" stroke-width="2"/><circle cx="350" cy="410" r="6" fill="#39D6C5"/><circle cx="190" cy="430" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="190" cy="430" r="4" fill="#8a97ad"/><circle cx="70" cy="330" r="15" fill="none" stroke="#39D6C5" stroke-width="2"/><circle cx="70" cy="330" r="6" fill="#39D6C5"/><circle cx="40" cy="220" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="40" cy="220" r="4" fill="#8a97ad"/><circle cx="300" cy="130" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="300" cy="130" r="4" fill="#8a97ad"/><circle cx="150" cy="170" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="150" cy="170" r="4" fill="#8a97ad"/><circle cx="360" cy="300" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="360" cy="300" r="4" fill="#8a97ad"/><circle cx="120" cy="300" r="11" fill="none" stroke="#8a97ad" stroke-width="2"/><circle cx="120" cy="300" r="4" fill="#8a97ad"/><image href="assets/logo.png" x="175" y="165" width="130" height="130"/></svg>
+</div>
+</div></section>
+
+<section class="alt" aria-labelledby="status"><div class="wrap"><h2 id="status">Inside the testnet</h2><p>What the current ChronoCoin testnet includes.</p><div class="grid"><div class="card"><h3>Open verification</h3><p>Every node keeps and checks the same public chain, and the code is open for anyone to inspect.</p></div><div class="card"><h3>RandomX mining</h3><p>Proof of work designed to run well on ordinary CPUs.</p></div><div class="card"><h3>Versioned signatures</h3><p>ECDSA secp256k1 plus post-quantum ML-DSA-65 (NIST FIPS 204), with room for more versions.</p></div><div class="card"><h3>On-chain governance</h3><p>A governance mechanism built into the chain, currently in testing.</p></div><div class="card"><h3>Lightweight node</h3><p>A Python node with SQLite storage and HTTPS peer communication.</p></div><div class="card"><h3>Capped supply</h3><p>A 21,000,000 coin supply cap.</p></div></div></div></section>
+
+<section id="how" aria-labelledby="how-h"><div class="wrap">
+<h2 id="how-h">How it works</h2>
+<p>ChronoCoin follows the same basic idea as early peer-to-peer cash systems. Nobody is in charge of the ledger. Instead, everyone who runs a node can check the same public record.</p>
+<div class="grid">
+<div class="card"><h3>Transactions</h3><p>A transaction says "move these coins to this address". The sender signs it with a private key, and anyone can check the signature against the public key without learning the private key.</p></div>
+<div class="card"><h3>Blocks</h3><p>Transactions are bundled into blocks. Each block contains the fingerprint (hash) of the block before it, so changing old history would change every block after it.</p></div>
+<div class="card"><h3>Proof of work</h3><p>To add a block, a miner must find a number that makes the block's hash small enough. That takes many guesses but is quick for others to check.</p></div>
+<div class="card"><h3>Nodes</h3><p>A node is a program that stores the chain, checks every rule, and shares blocks with its peers over HTTPS. Nodes that follow the same rules end up verifying the same public chain.</p></div>
+</div>
+<p style="margin-top:1.5rem">The testnet mines with <strong>RandomX</strong>, an algorithm designed to run well on ordinary CPUs.</p>
+</div></section>
+
+<section class="alt" id="crypto" aria-labelledby="crypto-h"><div class="wrap">
+<h2 id="crypto-h">Cryptography</h2>
+<p>Every transaction carries a signature, and each signature has a version number. This lets the network support more than one signature scheme at once.</p>
+<div class="grid">
+<div class="card"><h3>ECDSA (secp256k1)</h3><p>The widely used classic scheme. Short keys and signatures, with decades of real-world use. A large enough quantum computer could break it in theory.</p></div>
+<div class="card"><h3>ML-DSA-65</h3><p>A newer post-quantum signature scheme standardized by NIST as FIPS 204. Keys and signatures are much larger. Support in ChronoCoin is in testing.</p></div>
+</div>
+<p class="note" style="margin-top:1.5rem">Signature versioning lets the network adopt stronger schemes as standards mature. Post-quantum support is in testing, and protecting a whole network involves more than signatures.</p>
+<p>The RandomX seed is currently fixed, and seed rotation is on the roadmap.</p>
+</div></section>
+
+<section id="specs" aria-labelledby="specs-h"><div class="wrap">
+<h2 id="specs-h">Current testnet specifications</h2>
+<p>The left column is what the testnet runs today. The right column shows mainnet targets, which are planned and not yet implemented.</p>
+<div class="cols">
+<div class="live"><span class="tag">Current testnet</span>
+<div class="tablebox"><table><caption>Running today</caption>
+<tr><th scope="row">Supply cap</th><td>21,000,000 coins</td></tr>
+<tr><th scope="row">Proof of work</th><td>RandomX, fixed seed</td></tr>
+<tr><th scope="row">Signatures</th><td>ECDSA secp256k1 and ML-DSA-65 (versioned)</td></tr>
+<tr><th scope="row">Halving interval</th><td>210 blocks (compressed, for testing)</td></tr>
+<tr><th scope="row">Governance</th><td>On-chain, in testing</td></tr>
+<tr><th scope="row">Node</th><td>Python, SQLite storage, HTTPS peers</td></tr>
+</table></div></div>
+<div class="planned"><span class="tag">Planned for mainnet</span>
+<div class="tablebox"><table><caption>Mainnet targets</caption>
+<tr><th scope="row">Supply cap</th><td>21,000,000 coins</td></tr>
+<tr><th scope="row">Halving interval</th><td>210,000 blocks</td></tr>
+<tr><th scope="row">RandomX seed</th><td>Rotation (future work)</td></tr>
+<tr><th scope="row">Mainnet</th><td>Planned, subject to review</td></tr>
+</table></div></div>
+</div>
+</div></section>
+
+<section class="alt" id="roadmap" aria-labelledby="road-h"><div class="wrap">
+<h2 id="road-h">Roadmap</h2>
+<ol class="road">
+<li class="done"><h3>Completed</h3><ul><li>Python node with SQLite storage</li><li>RandomX proof of work</li><li>Versioned ECDSA and ML-DSA-65 signatures</li><li>HTTPS peer communication</li><li>On-chain governance (in testing)</li></ul></li>
+<li class="next"><h3>Next</h3><ul><li>Windows support</li><li>Authenticated HTTPS command line</li><li>A real trial on a private network of 3 to 4 machines</li></ul></li>
+<li><h3>Later</h3><ul><li>Independent code review</li><li>A sustained public testnet</li><li>Any decision about a mainnet</li></ul></li>
+</ol>
+
+</div></section>
+</main>
+
+<footer><div class="wrap">
+<div><a class="brand" href="index.html"><img src="assets/logo.png" alt="" width="38" height="38"><span>Chrono<b>Coin</b></span></a>
+<p style="margin-top:.8rem">Experimental peer-to-peer electronic-cash testnet.</p></div>
+<div><h3>Project</h3><ul>
+<li><a href="https://github.com/gangaik025-cell/ChronoCoin">Source code</a></li>
+<li><a href="whitepaper.html">Whitepaper</a></li>
+<li><a href="https://github.com/gangaik025-cell/ChronoCoin#readme">Documentation</a></li>
+<li><a href="https://github.com/gangaik025-cell/ChronoCoin/issues">Report a bug</a></li></ul></div>
+<div><h3>Notice</h3><p style="font-size:.9rem">ChronoCoin is currently a testnet. Test coins carry no monetary value, and nothing on this site is financial advice.</p></div>
+</div></footer>
+</body>
+</html>

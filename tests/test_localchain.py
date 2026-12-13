@@ -1304,6 +1304,24 @@ class TestLocalChain(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_native_library_path_resolution(self):
+        import os
+        import shutil
+        import tempfile
+        from localchain.crypto import _resolve_native_lib
+
+        tmp = tempfile.mkdtemp(prefix="lc_nativeres_")
+        try:
+            for fname in ("liboqs.dylib", "librandomx.so", "oqs.dll", "randomx.dll"):
+                with open(os.path.join(tmp, fname), "wb") as f:
+                    f.write(b"")
+            self.assertEqual(_resolve_native_lib("oqs", "darwin", tmp), os.path.join(tmp, "liboqs.dylib"))
+            self.assertEqual(_resolve_native_lib("randomx", "linux", tmp), os.path.join(tmp, "librandomx.so"))
+            self.assertEqual(_resolve_native_lib("oqs", "win32", tmp), os.path.join(tmp, "oqs.dll"))
+            self.assertEqual(_resolve_native_lib("randomx", "win32", tmp), os.path.join(tmp, "randomx.dll"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

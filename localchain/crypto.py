@@ -62,7 +62,21 @@ SCRATCHPAD_CHUNKS = 16384
 SCRATCHPAD_STEPS = 64
 
 _NATIVE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "native")
-_NATIVE_EXT = "dylib" if sys.platform == "darwin" else "so"
+
+
+def _resolve_native_lib(
+    stem: str, platform: str = sys.platform, native_dir: str = _NATIVE_DIR
+) -> Optional[str]:
+    ext = "dylib" if platform == "darwin" else ("dll" if platform == "win32" else "so")
+    for name in (f"lib{stem}.{ext}", f"{stem}.{ext}"):
+        candidate = os.path.join(native_dir, name)
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+if sys.platform == "win32" and hasattr(os, "add_dll_directory") and os.path.isdir(_NATIVE_DIR):
+    os.add_dll_directory(_NATIVE_DIR)  # type: ignore[attr-defined]
 
 # ---------------------------------------------------------------------------
 # Native liboqs (ML-DSA-65 / FIPS 204) loader
@@ -75,8 +89,8 @@ HAS_LIBOQS = False
 
 def _init_liboqs() -> None:
     global _oqs_lib, _oqs_sig_ptr, HAS_LIBOQS
-    lib_path = os.path.join(_NATIVE_DIR, f"liboqs.{_NATIVE_EXT}")
-    if not os.path.exists(lib_path):
+    lib_path = _resolve_native_lib("oqs")
+    if not lib_path:
         return
     try:
         lib = ctypes.CDLL(lib_path)
@@ -150,8 +164,8 @@ HAS_RANDOMX = False
 
 def _init_randomx() -> None:
     global _rx_lib, _rx_cache_ptr, _rx_vm_ptr, HAS_RANDOMX
-    lib_path = os.path.join(_NATIVE_DIR, f"librandomx.{_NATIVE_EXT}")
-    if not os.path.exists(lib_path):
+    lib_path = _resolve_native_lib("randomx")
+    if not lib_path:
         return
     try:
         lib = ctypes.CDLL(lib_path)
