@@ -75,3 +75,8 @@ Wallet passphrases are prompted interactively via `getpass` (or read from `LOCAL
 ```
 
 For multi-machine private-LAN setup, see `deploy/README_MULTI_MACHINE.md`.
+
+
+## License
+
+ChronoCoin is released under the MIT License. See [LICENSE](LICENSE).
