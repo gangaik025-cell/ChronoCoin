@@ -1323,5 +1323,102 @@ class TestLocalChain(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+    def test_randomx_epoch_seed_rotation(self):
+        from localchain.chain import TESTNET_RANDOMX_SEED_INTERVAL, ChainState
+        from localchain.crypto import (
+            DEFAULT_RANDOMX_SEED_KEY,
+            get_crypto_backend_info,
+            randomx_pow_hash,
+        )
+
+        self.assertEqual(get_crypto_backend_info()["randomx_seed_mode"], "epoch-rotated")
+
+        h1 = randomx_pow_hash(b"header-bytes", seed_key=b"epoch-seed-a")
+        h2 = randomx_pow_hash(b"header-bytes", seed_key=b"epoch-seed-b")
+        h1_again = randomx_pow_hash(b"header-bytes", seed_key=b"epoch-seed-a")
+        self.assertNotEqual(h1, h2)
+        self.assertEqual(h1, h1_again)
+
+        alice = generate_keypair(1)
+        chain = ChainState()
+        self.assertEqual(chain.expected_pow_seed(0), DEFAULT_RANDOMX_SEED_KEY)
+        self.assertEqual(
+            chain.expected_pow_seed(TESTNET_RANDOMX_SEED_INTERVAL - 1),
+            DEFAULT_RANDOMX_SEED_KEY,
+        )
+        # Mine up to the end of epoch 0
+        for _ in range(TESTNET_RANDOMX_SEED_INTERVAL - 1):
+            chain.mine_next_block(alice["address"], [])
+        epoch0_last_hash = chain.blocks[TESTNET_RANDOMX_SEED_INTERVAL - 1].block_hash.encode("ascii")
+        self.assertEqual(chain.expected_pow_seed(TESTNET_RANDOMX_SEED_INTERVAL), epoch0_last_hash)
+        self.assertEqual(chain.expected_pow_seed(TESTNET_RANDOMX_SEED_INTERVAL + 1), epoch0_last_hash)
+        # Mine the first block of epoch 1 and verify consensus accepts it
+        blk = chain.mine_next_block(alice["address"], [])
+        self.assertEqual(blk.height, TESTNET_RANDOMX_SEED_INTERVAL)
+
+    def test_cli_https_and_auth_tokens(self):
+        import os
+        import shutil
+        import ssl
+        import tempfile
+        import threading
+        from http.server import ThreadingHTTPServer
+        from localchain.cli import _get, _post
+        from localchain.node import NodeEngine, make_handler
+        from scripts.gen_testnet_certs import generate_ca, generate_node_cert
+
+        alice = generate_keypair(1)
+        tmp = tempfile.mkdtemp(prefix="lc_cli_tls_")
+        try:
+            cert_dir = os.path.join(tmp, "certs")
+            generate_ca(cert_dir)
+            generate_node_cert(cert_dir, "node1", "DNS:localhost", cert_dir)
+            ca_crt = os.path.join(cert_dir, "ca.crt")
+
+            engine = NodeEngine(
+                port=0,
+                data_dir=tmp,
+                peers=[],
+                p2p_token="cli-p2p-secret",
+                mine_token="cli-mine-secret",
+                tls_ca=ca_crt,
+                rate_limit_per_min=0,
+            )
+            server = ThreadingHTTPServer(("localhost", 0), make_handler(engine))
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(
+                certfile=os.path.join(cert_dir, "node1.crt"),
+                keyfile=os.path.join(cert_dir, "node1.key"),
+            )
+            server.socket = ctx.wrap_socket(server.socket, server_side=True)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                status = _get(f"https://localhost:{port}/status", tls_ca=ca_crt)
+                self.assertEqual(status["height"], 0)
+                self.assertEqual(status["crypto_backends"]["randomx_seed_mode"], "epoch-rotated")
+
+                unauth = _post(
+                    f"https://localhost:{port}/mine",
+                    {"miner": alice["address"], "count": 1},
+                    tls_ca=ca_crt,
+                )
+                self.assertIn("Unauthorized", unauth.get("error", ""))
+
+                ok_mine = _post(
+                    f"https://localhost:{port}/mine",
+                    {"miner": alice["address"], "count": 1},
+                    tls_ca=ca_crt,
+                    headers={"X-LocalChain-Mine-Token": "cli-mine-secret"},
+                )
+                self.assertEqual(ok_mine.get("mined_count"), 1)
+            finally:
+                server.shutdown()
+                server.server_close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

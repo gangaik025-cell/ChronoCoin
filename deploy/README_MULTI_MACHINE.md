@@ -69,5 +69,6 @@ If one machine falls back to `blake2b-1mib-fallback` or lacks `liboqs`, `sync_fr
 - Suitable only for a **controlled private-LAN trial after matching the setup on every machine**.
 - Never expose a node to the public internet without a firewall or VPN allowlist.
 - Non-loopback nodes automatically reject unauthenticated `POST /mine` requests unless `LOCALCHAIN_MINE_TOKEN` / `--mine-token` is provided.
-- `randomx_pow_hash` currently uses a single fixed testnet seed (`localchain-randomx-v1`); epoch-based seed rotation is not implemented yet.
+- `randomx_pow_hash` uses deterministic epoch seed rotation (`20` blocks on testnet, `2,048` blocks on planned mainnet); verify `crypto_backends.randomx_seed_mode` is `"epoch-rotated"` on every machine.
+- Use `--tls-ca`, `--p2p-token` (`LOCALCHAIN_P2P_TOKEN`), and `--mine-token` (`LOCALCHAIN_MINE_TOKEN`) when interacting with hardened HTTPS nodes via `localchain.cli`.
 - Test coins on `localchain-testnet-v1` have zero real-world value.

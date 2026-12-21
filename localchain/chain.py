@@ -7,10 +7,11 @@ from typing import Any, Dict, List, Tuple
 
 from .crypto import (
     ACTIVE_SPENDABLE_SIG_VERSIONS,
+    DEFAULT_RANDOMX_SEED_KEY,
     SIG_VERSION_ECDSA_SECP256K1,
     derive_address,
     is_valid_address,
-    scrypt_pow_hash,
+    randomx_pow_hash,
     sha256d,
     verify_signature,
 )
@@ -21,12 +22,14 @@ NETWORK_PROFILES = {
     "testnet": {
         "chain_id": CHAIN_ID,
         "halving_interval": 210,
+        "randomx_seed_interval": 20,
         "approx_schedule_coins": 21_000,
         "active": True,
     },
     "mainnet_planned": {
         "chain_id": "localchain-mainnet-v1",
         "halving_interval": 210_000,
+        "randomx_seed_interval": 2048,
         "approx_schedule_coins": 20_999_999.9769,
         "active": False,
     },
@@ -38,8 +41,9 @@ MAX_COINS = 21_000_000
 MAX_SUPPLY = MAX_COINS * COIN  # 2,100,000,000,000,000 base units
 INITIAL_REWARD = 50 * COIN     # 5,000,000,000 base units
 
-# Compressed halving interval for local testnet observability (Bitcoin uses 210,000)
+# Compressed intervals for local testnet observability (mainnet: 210,000 / 2,048)
 TESTNET_HALVING_INTERVAL = NETWORK_PROFILES["testnet"]["halving_interval"]
+TESTNET_RANDOMX_SEED_INTERVAL = NETWORK_PROFILES["testnet"]["randomx_seed_interval"]
 
 # Consensus block-size cap (512 KB, safely below 1 MiB HTTP body limit)
 MAX_BLOCK_BYTES = 512_000
@@ -233,10 +237,10 @@ class Block:
         }
         return json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
-    def compute_hashes(self) -> Tuple[str, str]:
+    def compute_hashes(self, seed_key: bytes = DEFAULT_RANDOMX_SEED_KEY) -> Tuple[str, str]:
         hb = self.header_bytes()
         b_hash = sha256d(hb).hex()
-        p_hash = scrypt_pow_hash(hb).hex()
+        p_hash = randomx_pow_hash(hb, seed_key=seed_key).hex()
         return b_hash, p_hash
 
     def serialized_size(self) -> int:
@@ -480,6 +484,19 @@ class ChainState:
             new_target = 1
         return f"{new_target:064x}"
 
+    def expected_pow_seed(self, height: int) -> bytes:
+        """Deterministically derive the RandomX epoch seed key for `height`.
+
+        Blocks 0..(interval-1) use DEFAULT_RANDOMX_SEED_KEY. Each subsequent
+        epoch anchors to the last block hash of the previous epoch so seed
+        rotation is deterministic across nodes and reorgs.
+        """
+        interval = TESTNET_RANDOMX_SEED_INTERVAL
+        if height < interval:
+            return DEFAULT_RANDOMX_SEED_KEY
+        seed_height = (height // interval) * interval - 1
+        return self.blocks[seed_height].block_hash.encode("ascii")
+
     def apply_block(self, block: Block) -> Tuple[bool, str]:
         expected_height = self.height + 1
         if block.height != expected_height:
@@ -513,8 +530,9 @@ class ChainState:
         if block.merkle_root != compute_merkle_root(tx_ids):
             return False, "ERR_BAD_MERKLE_ROOT"
 
-        # Check PoW against consensus-derived target
-        b_hash, p_hash = block.compute_hashes()
+        # Check PoW against consensus-derived target and epoch seed
+        seed_key = self.expected_pow_seed(block.height)
+        b_hash, p_hash = block.compute_hashes(seed_key=seed_key)
         if int(p_hash, 16) > int(expected_target, 16):
             return False, "ERR_POW_TARGET_NOT_MET"
         block.block_hash = b_hash
@@ -675,8 +693,9 @@ class ChainState:
             transactions=all_txs,
         )
         target_int = int(target_hex, 16)
+        seed_key = self.expected_pow_seed(next_height)
         while True:
-            b_hash, p_hash = blk.compute_hashes()
+            b_hash, p_hash = blk.compute_hashes(seed_key=seed_key)
             if int(p_hash, 16) <= target_int:
                 blk.block_hash = b_hash
                 blk.pow_hash = p_hash

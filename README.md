@@ -8,7 +8,7 @@ Suitable only for a **controlled private-LAN trial after matching the setup on e
 - **Python 3.9+** standard library (`http.server`, `sqlite3`, `ssl`, `urllib.request`, `hashlib`, `hmac`, `json`, `threading`, `unittest`)
 - **ECDSA (`sig_version = 1`):** Pinned `coincurve==21.0.0` (`libsecp256k1`) in `.venv` for in-memory signing and low-$s$ verification (falls back to system OpenSSL if `coincurve` is not installed).
 - **Post-Quantum (`sig_version = 2`):** `localchain/native/liboqs.{dylib,so}` (`ctypes`) implementing NIST FIPS 204 **ML-DSA-65** (`1,952`-byte public keys, `4,032`-byte secret keys, up to `3,309`-byte signatures).
-- **PoW (`randomx_pow_hash`):** `localchain/native/librandomx.{dylib,so}` (`ctypes`) running **RandomX** in light mode (256 MiB cache, JIT/HardAES) with a single fixed testnet seed (`localchain-randomx-v1`). Falls back to a 1 MiB BLAKE2b scratchpad if the native library is absent.
+- **PoW (`randomx_pow_hash`):** `localchain/native/librandomx.{dylib,so,dll}` (`ctypes`) running **RandomX** in light mode (256 MiB cache, JIT/HardAES) with deterministic epoch seed rotation (`20` blocks on testnet, `2,048` blocks on planned mainnet). Falls back to a 1 MiB BLAKE2b scratchpad if the native library is absent.
 - **Wallet Encryption:** `PBKDF2-HMAC-SHA256` (`600,000` iterations) + `AES-256-CBC` + `HMAC-SHA256` Encrypt-then-MAC (`0600` file permissions).
 
 ## Reproducible Setup (macOS, Linux & Windows)
@@ -28,9 +28,8 @@ Both scripts create `.venv`, install `requirements.txt` (`coincurve==21.0.0`), a
 
 ## Critical Prototype Limitations
 
-- **PoW & PQC Backend Compatibility:** Native RandomX (`randomx-native-light`) and the fallback (`blake2b-1mib-fallback`) compute **different proof-of-work hashes**, and a node without `liboqs` cannot verify `sig_version = 2` transactions. `sync_from_peers()` rejects peers whose `pow_backend` or `ml_dsa_65_backend` is missing or differs from the local node, and you should confirm `GET /status` matches on every machine before starting a trial.
-- **Fixed RandomX Seed:** `randomx_pow_hash` currently uses one fixed seed key (`localchain-randomx-v1`). Epoch-based seed rotation (e.g., every 2,048 blocks) is not implemented yet and must be added and tested before making stronger security claims.
-- **Private-LAN Transport Only:** Nodes support TLS (`--tls-cert`, `--tls-key`, `--tls-ca`), shared P2P/mine tokens (`--p2p-token`, `--mine-token`), and per-IP rate limiting (`--rate-limit`), but still use HTTP/HTTPS request-response without peer discovery, NAT traversal, or an external security audit.
+- **PoW & PQC Backend Compatibility:** Native RandomX (`randomx-native-light`) and the fallback (`blake2b-1mib-fallback`) compute **different proof-of-work hashes**, and a node without `liboqs` cannot verify `sig_version = 2` transactions. `sync_from_peers()` rejects peers whose `pow_backend` or `ml_dsa_65_backend` is missing or differs from the local node, and you should confirm `GET /status` matches (including `randomx_seed_mode: "epoch-rotated"`) on every machine before starting a trial.
+- **Private-LAN Transport Only:** Nodes support TLS (`--tls-cert`, `--tls-key`, `--tls-ca`), shared P2P/mine tokens (`--p2p-token`, `--mine-token`), and per-IP rate limiting (`--rate-limit`), and `localchain.cli` supports `--tls-ca`, `--p2p-token`, and `--mine-token`, but the node still uses HTTP/HTTPS request-response without peer discovery, NAT traversal, or an external security audit.
 
 ## Implemented Features
 

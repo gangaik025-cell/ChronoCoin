@@ -157,13 +157,16 @@ else:
 _rx_lib: Optional[ctypes.CDLL] = None
 _rx_cache_ptr: Optional[int] = None
 _rx_vm_ptr: Optional[int] = None
+_rx_flags: int = 0
 _rx_lock = threading.Lock()
-_RANDOMX_SEED_KEY = b"localchain-randomx-v1"
+DEFAULT_RANDOMX_SEED_KEY = b"localchain-randomx-v1"
+_RANDOMX_SEED_KEY = DEFAULT_RANDOMX_SEED_KEY
+_rx_active_seed: Optional[bytes] = None
 HAS_RANDOMX = False
 
 
 def _init_randomx() -> None:
-    global _rx_lib, _rx_cache_ptr, _rx_vm_ptr, HAS_RANDOMX
+    global _rx_lib, _rx_cache_ptr, _rx_vm_ptr, _rx_flags, _rx_active_seed, HAS_RANDOMX
     lib_path = _resolve_native_lib("randomx")
     if not lib_path:
         return
@@ -193,7 +196,9 @@ def _init_randomx() -> None:
         cache = lib.randomx_alloc_cache(flags)
         if not cache:
             return
-        lib.randomx_init_cache(ctypes.c_void_p(cache), _RANDOMX_SEED_KEY, len(_RANDOMX_SEED_KEY))
+        lib.randomx_init_cache(
+            ctypes.c_void_p(cache), DEFAULT_RANDOMX_SEED_KEY, len(DEFAULT_RANDOMX_SEED_KEY)
+        )
         vm = lib.randomx_create_vm(flags, ctypes.c_void_p(cache), None)
         if not vm:
             lib.randomx_release_cache(ctypes.c_void_p(cache))
@@ -202,6 +207,8 @@ def _init_randomx() -> None:
         _rx_lib = lib
         _rx_cache_ptr = cache
         _rx_vm_ptr = vm
+        _rx_flags = flags
+        _rx_active_seed = DEFAULT_RANDOMX_SEED_KEY
         HAS_RANDOMX = True
 
         def _cleanup_rx() -> None:
@@ -216,6 +223,7 @@ def _init_randomx() -> None:
         _rx_lib = None
         _rx_cache_ptr = None
         _rx_vm_ptr = None
+        _rx_active_seed = None
         HAS_RANDOMX = False
 
 
@@ -228,6 +236,7 @@ def get_crypto_backend_info() -> Dict[str, Any]:
         "ecdsa_secp256k1_backend": "coincurve-libsecp256k1" if HAS_COINCURVE else "openssl-cli",
         "ml_dsa_65_backend": "liboqs-fips204" if HAS_LIBOQS else "uninstalled-stub",
         "pow_backend": "randomx-native-light" if HAS_RANDOMX else "blake2b-1mib-fallback",
+        "randomx_seed_mode": "epoch-rotated",
         "active_spendable_sig_versions": list(ACTIVE_SPENDABLE_SIG_VERSIONS),
     }
 
@@ -241,14 +250,34 @@ def sha256d(data: bytes) -> bytes:
     return hashlib.sha256(hashlib.sha256(data).digest()).digest()
 
 
-def randomx_pow_hash(header_bytes: bytes) -> bytes:
-    """Compute RandomX PoW hash using native librandomx.dylib (light-mode 256 MiB cache + JIT).
+def _ensure_randomx_seed_locked(seed_key: bytes) -> None:
+    """Re-initialize the RandomX cache and VM when `seed_key` changes across epochs."""
+    global _rx_vm_ptr, _rx_active_seed
+    if _rx_active_seed == seed_key:
+        return
+    if _rx_lib is None or not _rx_cache_ptr:
+        return
+    if _rx_vm_ptr:
+        _rx_lib.randomx_destroy_vm(ctypes.c_void_p(_rx_vm_ptr))
+        _rx_vm_ptr = None
+    _rx_lib.randomx_init_cache(ctypes.c_void_p(_rx_cache_ptr), seed_key, len(seed_key))
+    new_vm = _rx_lib.randomx_create_vm(_rx_flags, ctypes.c_void_p(_rx_cache_ptr), None)
+    if not new_vm:
+        raise RuntimeError("Failed to re-create RandomX VM after seed rotation")
+    _rx_vm_ptr = new_vm
+    _rx_active_seed = seed_key
 
-    Falls back to the 1 MiB BLAKE2b scratchpad stand-in only if librandomx.dylib is unavailable.
+
+def randomx_pow_hash(header_bytes: bytes, seed_key: bytes = DEFAULT_RANDOMX_SEED_KEY) -> bytes:
+    """Compute RandomX PoW hash using native librandomx (light-mode 256 MiB cache + JIT).
+
+    Automatically rotates the RandomX cache whenever `seed_key` changes across epochs.
+    Falls back to the 1 MiB BLAKE2b scratchpad stand-in only if native RandomX is unavailable.
     """
-    if HAS_RANDOMX and _rx_lib is not None and _rx_vm_ptr:
+    if HAS_RANDOMX and _rx_lib is not None and _rx_cache_ptr:
         out = ctypes.create_string_buffer(32)
         with _rx_lock:
+            _ensure_randomx_seed_locked(seed_key)
             _rx_lib.randomx_calculate_hash(
                 ctypes.c_void_p(_rx_vm_ptr),
                 header_bytes,
@@ -257,7 +286,9 @@ def randomx_pow_hash(header_bytes: bytes) -> bytes:
             )
         return out.raw
 
-    seed = hashlib.blake2b(b"localchain-pow-v1:" + header_bytes, digest_size=64).digest()
+    seed = hashlib.blake2b(
+        b"localchain-pow-v1:" + seed_key + b":" + header_bytes, digest_size=64
+    ).digest()
     pad = bytearray(SCRATCHPAD_CHUNKS * 64)
     prev = seed
     for i in range(SCRATCHPAD_CHUNKS):

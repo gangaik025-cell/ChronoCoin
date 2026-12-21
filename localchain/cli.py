@@ -4,10 +4,11 @@ import argparse
 import getpass
 import json
 import os
+import ssl
 import sys
 import urllib.error
 import urllib.request
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from .chain import COIN, Transaction, verify_theoretical_max_supply
 from .crypto import (
@@ -19,18 +20,41 @@ from .crypto import (
 )
 
 
-def _get(url: str) -> Dict[str, Any]:
-    with urllib.request.urlopen(url, timeout=5) as resp:
+def _ssl_context(tls_ca: str = "") -> Optional[ssl.SSLContext]:
+    return ssl.create_default_context(cafile=tls_ca) if tls_ca else None
+
+
+def _get(
+    url: str,
+    tls_ca: str = "",
+    headers: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    req = urllib.request.Request(url, headers=dict(headers or {}))
+    ctx = _ssl_context(tls_ca)
+    kwargs: Dict[str, Any] = {"timeout": 5}
+    if ctx is not None:
+        kwargs["context"] = ctx
+    with urllib.request.urlopen(req, **kwargs) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _post(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+def _post(
+    url: str,
+    payload: Dict[str, Any],
+    tls_ca: str = "",
+    headers: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json"}, method="POST"
-    )
+    req_headers = {"Content-Type": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+    ctx = _ssl_context(tls_ca)
+    kwargs: Dict[str, Any] = {"timeout": 10}
+    if ctx is not None:
+        kwargs["context"] = ctx
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, **kwargs) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return json.loads(exc.read().decode("utf-8"))
@@ -55,6 +79,17 @@ def _load_private_key(wallet: Dict[str, Any]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="ChronoCoin Testnet CLI")
     parser.add_argument("--node", default="http://localhost:8001")
+    parser.add_argument("--tls-ca", default="", help="Path to CA bundle PEM for verifying HTTPS nodes")
+    parser.add_argument(
+        "--p2p-token",
+        default=os.environ.get("LOCALCHAIN_P2P_TOKEN", ""),
+        help="Shared P2P auth token for /tx endpoints (or LOCALCHAIN_P2P_TOKEN)",
+    )
+    parser.add_argument(
+        "--mine-token",
+        default=os.environ.get("LOCALCHAIN_MINE_TOKEN", ""),
+        help="Auth token for POST /mine (or LOCALCHAIN_MINE_TOKEN)",
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_kg = sub.add_parser("keygen", help="Generate a versioned wallet keypair")
@@ -94,6 +129,9 @@ def main() -> None:
     p_exp.add_argument("--supply", action="store_true")
 
     args = parser.parse_args()
+    node_url = args.node.rstrip("/")
+    p2p_headers = {"X-LocalChain-Token": args.p2p_token} if args.p2p_token else {}
+    mine_headers = {"X-LocalChain-Mine-Token": args.mine_token} if args.mine_token else {}
 
     if args.cmd == "keygen":
         kp = generate_keypair(args.version)
@@ -119,14 +157,19 @@ def main() -> None:
         print(json.dumps({"address": kp["address"], "sig_version": kp["sig_version"], "algorithm": kp["algorithm"], "encrypted": out_obj.get("encrypted", False)}, indent=2))
 
     elif args.cmd == "mine":
-        res = _post(f"{args.node}/mine", {"miner": args.miner, "count": args.count})
+        res = _post(
+            f"{node_url}/mine",
+            {"miner": args.miner, "count": args.count},
+            tls_ca=args.tls_ca,
+            headers=mine_headers,
+        )
         print(json.dumps({"mined_count": res.get("mined_count"), "heights": [b["height"] for b in res.get("blocks", [])], "error": res.get("error")}, indent=2))
 
     elif args.cmd in ("send", "propose", "vote"):
         with open(args.wallet, "r", encoding="utf-8") as f:
             w = json.load(f)
         priv_pem = _load_private_key(w)
-        acct = _get(f"{args.node}/balance/{w['address']}")
+        acct = _get(f"{node_url}/balance/{w['address']}", tls_ca=args.tls_ca)
         nonce = acct["nonce"]
 
         if args.cmd == "send":
@@ -174,23 +217,28 @@ def main() -> None:
             )
 
         tx.signature = sign_message(w["sig_version"], priv_pem, tx.signing_bytes())
-        res = _post(f"{args.node}/tx/broadcast", tx.to_dict())
+        res = _post(
+            f"{node_url}/tx/broadcast",
+            tx.to_dict(),
+            tls_ca=args.tls_ca,
+            headers=p2p_headers,
+        )
         print(json.dumps(res, indent=2))
 
     elif args.cmd == "explore":
         if args.block is not None:
-            print(json.dumps(_get(f"{args.node}/block/{args.block}"), indent=2))
+            print(json.dumps(_get(f"{node_url}/block/{args.block}", tls_ca=args.tls_ca), indent=2))
         elif args.balance:
-            print(json.dumps(_get(f"{args.node}/balance/{args.balance}"), indent=2))
+            print(json.dumps(_get(f"{node_url}/balance/{args.balance}", tls_ca=args.tls_ca), indent=2))
         elif args.proposals:
-            print(json.dumps(_get(f"{args.node}/proposals"), indent=2))
+            print(json.dumps(_get(f"{node_url}/proposals", tls_ca=args.tls_ca), indent=2))
         elif args.supply:
             try:
-                print(json.dumps(_get(f"{args.node}/supply"), indent=2))
+                print(json.dumps(_get(f"{node_url}/supply", tls_ca=args.tls_ca), indent=2))
             except urllib.error.URLError:
                 print(json.dumps(verify_theoretical_max_supply(), indent=2))
         else:
-            print(json.dumps(_get(f"{args.node}/status"), indent=2))
+            print(json.dumps(_get(f"{node_url}/status", tls_ca=args.tls_ca), indent=2))
 
 
 if __name__ == "__main__":
