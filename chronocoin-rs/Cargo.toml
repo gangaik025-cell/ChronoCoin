@@ -1,0 +1,13 @@
+[package]
+name = "chronocoin-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "ChronoCoin protocol constants, canonical CC01 binary wire codec, and vector tests (experimental, unaudited)"
+
+[dependencies]
+hex = "0.4"
+sha2 = "0.10"
+
+[dev-dependencies]
+serde_json = "1"
