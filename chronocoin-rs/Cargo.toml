@@ -3,10 +3,12 @@ name = "chronocoin-core"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "ChronoCoin protocol constants, canonical CC01 binary wire codec, and vector tests (experimental, unaudited)"
+description = "ChronoCoin protocol constants, canonical CC01 binary wire codec, native crypto bindings, and consensus tests (experimental, unaudited)"
 
 [dependencies]
 hex = "0.4"
+k256 = { version = "0.13", features = ["ecdsa", "sha256"] }
+libc = "0.2"
 sha2 = "0.10"
 
 [dev-dependencies]
