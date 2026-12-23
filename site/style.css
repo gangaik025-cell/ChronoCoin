@@ -55,10 +55,10 @@ code,.mono{font-family:var(--mono);font-size:.92em}
 .tag{display:inline-block;font-size:.85rem;font-weight:700;padding:.1rem .6rem;border-radius:99px;background:var(--navy);color:var(--teal);margin-bottom:.6rem}
 .planned .tag{background:var(--white);color:var(--ink);border:1px solid #8a97ad}
 ol.road{list-style:none;margin:2rem 0 0;padding:0 0 0 2rem;border-left:3px solid var(--line)}
-ol.road li{position:relative;margin-bottom:2rem}
-ol.road li::before{content:"";position:absolute;left:-2.62rem;top:.45rem;width:1rem;height:1rem;border-radius:50%;background:var(--white);border:3px solid var(--silver)}
-ol.road li.done::before{background:var(--teal);border-color:var(--teal)}
-ol.road li.next::before{border-color:var(--teal)}
+ol.road>li{position:relative;margin-bottom:2rem}
+ol.road>li::before{content:"";position:absolute;left:-2.62rem;top:.45rem;width:1rem;height:1rem;border-radius:50%;background:var(--white);border:3px solid var(--silver)}
+ol.road>li.done::before{background:var(--teal);border-color:var(--teal)}
+ol.road>li.next::before{border-color:var(--teal)}
 ol.road ul{margin:.3rem 0 0;padding-left:1.2rem}
 footer{border-top:1px solid var(--line);background:var(--tint);padding:2.5rem 0;font-size:.95rem}
 footer .wrap{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1.5rem}

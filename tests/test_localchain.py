@@ -1499,5 +1499,68 @@ class TestLocalChain(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+    def test_wire_roundtrip_and_strict_bounds(self):
+        from localchain.chain import CHAIN_ID, DEFAULT_TARGET_HEX
+        from localchain.wire import (
+            decode_frame_v1,
+            decode_header_v1,
+            decode_tx_v1,
+            encode_frame_v1,
+            encode_header_v1,
+            encode_tx_v1,
+        )
+
+        hb = encode_header_v1(
+            version=1,
+            height=42,
+            prev_hash="11" * 32,
+            timestamp=1700001234,
+            merkle_root="22" * 32,
+            target_hex=DEFAULT_TARGET_HEX,
+            nonce=999,
+            miner="GENESIS",
+        )
+        hdr = decode_header_v1(hb)
+        self.assertEqual(hdr["height"], 42)
+        self.assertEqual(hdr["nonce"], 999)
+        self.assertEqual(hdr["miner"], "GENESIS")
+        with self.assertRaises(ValueError):
+            decode_header_v1(hb + b"\x00")
+        with self.assertRaises(ValueError):
+            decode_header_v1(hb[:-1])
+
+        tb = encode_tx_v1(
+            chain_id=CHAIN_ID,
+            tx_type="transfer",
+            sender="lc1v1_" + "aa" * 24,
+            recipient="lc1v2_" + "bb" * 24,
+            amount=500_000_000,
+            fee=100,
+            nonce=3,
+            sig_version=2,
+            public_key_hex="cc" * 64,
+            signature_hex="dd" * 64,
+            payload_bytes=b"memo",
+        )
+        tx = decode_tx_v1(tb)
+        self.assertEqual(tx["tx_type"], "transfer")
+        self.assertEqual(tx["sig_version"], 2)
+        self.assertEqual(tx["amount"], 500_000_000)
+        self.assertEqual(tx["payload_bytes"], b"memo")
+        with self.assertRaises(ValueError):
+            decode_tx_v1(tb + b"\x01")
+        with self.assertRaises(ValueError):
+            decode_tx_v1(tb[:-2])
+
+        fb = encode_frame_v1(0x02, tb)
+        msg_type, payload = decode_frame_v1(fb)
+        self.assertEqual(msg_type, 0x02)
+        self.assertEqual(payload, tb)
+        with self.assertRaises(ValueError):
+            decode_frame_v1(b"XXXX" + fb[4:])
+        with self.assertRaises(ValueError):
+            decode_frame_v1(fb + b"\x00")
+
+
 if __name__ == "__main__":
     unittest.main()

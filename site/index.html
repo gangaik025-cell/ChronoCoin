@@ -72,7 +72,7 @@
 <div class="card"><h3>ML-DSA-65</h3><p>A newer post-quantum signature scheme standardized by NIST as FIPS 204. Keys and signatures are much larger. Support in ChronoCoin is in testing.</p></div>
 </div>
 <p class="note" style="margin-top:1.5rem">Signature versioning lets the network adopt stronger schemes as standards mature. Post-quantum support is in testing, and protecting a whole network involves more than signatures.</p>
-<p>The RandomX seed is currently fixed, and seed rotation is on the roadmap.</p>
+<p>The testnet rotates its RandomX seed deterministically every 20 blocks (with 2,048-block epochs planned for mainnet).</p>
 </div></section>
 
 <section id="specs" aria-labelledby="specs-h"><div class="wrap">
@@ -80,20 +80,23 @@
 <p>The left column is what the testnet runs today. The right column shows mainnet targets, which are planned and not yet implemented.</p>
 <div class="cols">
 <div class="live"><span class="tag">Current testnet</span>
-<div class="tablebox"><table><caption>Running today</caption>
+<div class="tablebox"><table><caption>Running today (v0.3-testnet)</caption>
 <tr><th scope="row">Supply cap</th><td>21,000,000 coins</td></tr>
-<tr><th scope="row">Proof of work</th><td>RandomX, fixed seed</td></tr>
+<tr><th scope="row">Proof of work</th><td>RandomX light mode, 20-block epoch seed rotation</td></tr>
 <tr><th scope="row">Signatures</th><td>ECDSA secp256k1 and ML-DSA-65 (versioned)</td></tr>
 <tr><th scope="row">Halving interval</th><td>210 blocks (compressed, for testing)</td></tr>
+<tr><th scope="row">Networking</th><td>HTTPS peers, <code>GET /peers</code> discovery, background auto-sync</td></tr>
 <tr><th scope="row">Governance</th><td>On-chain, in testing</td></tr>
-<tr><th scope="row">Node</th><td>Python, SQLite storage, HTTPS peers</td></tr>
+<tr><th scope="row">Node</th><td>Python prototype, SQLite storage (trialed on 3 laptops)</td></tr>
 </table></div></div>
 <div class="planned"><span class="tag">Planned for mainnet</span>
 <div class="tablebox"><table><caption>Mainnet targets</caption>
 <tr><th scope="row">Supply cap</th><td>21,000,000 coins</td></tr>
+<tr><th scope="row">Proof of work</th><td>RandomX, 2,048-block epoch seed rotation</td></tr>
 <tr><th scope="row">Halving interval</th><td>210,000 blocks</td></tr>
-<tr><th scope="row">RandomX seed</th><td>Rotation (future work)</td></tr>
-<tr><th scope="row">Mainnet</th><td>Planned, subject to review</td></tr>
+<tr><th scope="row">Wire &amp; node</th><td>Canonical binary wire codec and Rust node core</td></tr>
+<tr><th scope="row">Security review</th><td>Public adversarial testnet and independent audit</td></tr>
+<tr><th scope="row">Mainnet</th><td>Not yet launched; subject to review</td></tr>
 </table></div></div>
 </div>
 </div></section>
@@ -101,9 +104,9 @@
 <section class="alt" id="roadmap" aria-labelledby="road-h"><div class="wrap">
 <h2 id="road-h">Roadmap</h2>
 <ol class="road">
-<li class="done"><h3>Completed</h3><ul><li>Python node with SQLite storage</li><li>RandomX proof of work</li><li>Versioned ECDSA and ML-DSA-65 signatures</li><li>HTTPS peer communication</li><li>On-chain governance (in testing)</li></ul></li>
-<li class="next"><h3>Next</h3><ul><li>Windows support</li><li>Authenticated HTTPS command line</li><li>A real trial on a private network of 3 to 4 machines</li></ul></li>
-<li><h3>Later</h3><ul><li>Independent code review</li><li>A sustained public testnet</li><li>Any decision about a mainnet</li></ul></li>
+<li class="done"><h3>Completed</h3><ul><li>Python prototype with SQLite storage and strict RFC 5280 TLS certificates</li><li>RandomX proof of work with deterministic epoch seed rotation (20-block testnet epochs)</li><li>Versioned ECDSA secp256k1 and ML-DSA-65 (FIPS 204) signatures</li><li>HTTPS peer communication, async broadcast, <code>GET /peers</code> discovery, and auto-sync</li><li>Windows build script (<code>build_native.ps1</code>) and authenticated HTTPS CLI</li><li>3-laptop private-LAN trial passed (macOS arm64 &harr; 2&times; Windows WSL2 x86_64)</li><li>Formal protocol spec (<code>SPEC.md</code>) and production roadmap (<code>PRODUCTION_ROADMAP.md</code>)</li></ul></li>
+<li class="next"><h3>Next</h3><ul><li>Canonical binary wire codec and cross-language test vectors</li><li>Production node core in Rust verified against the protocol spec</li><li>Expanded multi-node adversarial testing</li></ul></li>
+<li><h3>Later</h3><ul><li>Sustained public testnet with real peer discovery and NAT traversal</li><li>Independent third-party security and cryptography audit</li><li>Any decision about a mainnet launch</li></ul></li>
 </ol>
 
 </div></section>
@@ -117,7 +120,7 @@
 <li><a href="whitepaper.html">Whitepaper</a></li>
 <li><a href="https://github.com/gangaik025-cell/ChronoCoin#readme">Documentation</a></li>
 <li><a href="https://github.com/gangaik025-cell/ChronoCoin/issues">Report a bug</a></li></ul></div>
-<div><h3>Notice</h3><p style="font-size:.9rem">ChronoCoin is currently a testnet. Test coins carry no monetary value, and nothing on this site is financial advice.</p></div>
+<div><h3>Notice</h3><p style="font-size:.9rem">ChronoCoin is currently an unaudited testnet prototype. Test coins carry no monetary value, and nothing on this site is financial advice.</p></div>
 </div></footer>
 </body>
 </html>
