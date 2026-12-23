@@ -6,6 +6,7 @@ import hmac
 import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import os
 import sqlite3
 import ssl
@@ -24,6 +25,10 @@ MAX_MINE_COUNT = 20              # Cap blocks mined per HTTP request
 SYNC_PAGE_SIZE = 50              # Paginated chain sync page size
 MAX_SYNC_PAGE_SIZE = 100
 DEFAULT_RATE_LIMIT_PER_MIN = 120
+DEFAULT_SYNC_INTERVAL_SEC = 10.0
+MAX_PEERS = 32
+
+logger = logging.getLogger("localchain.node")
 
 
 class NodeEngine:
@@ -37,16 +42,25 @@ class NodeEngine:
         tls_ca: str = "",
         rate_limit_per_min: int = DEFAULT_RATE_LIMIT_PER_MIN,
         allow_unauthenticated_mine: bool = True,
+        self_url: str = "",
+        max_peers: int = MAX_PEERS,
     ) -> None:
         self.port = port
         self.data_dir = data_dir
-        self.peers = [p.rstrip("/") for p in peers if p.strip()]
+        self._peers_lock = threading.Lock()
+        self.self_url = self_url.rstrip("/")
+        self.max_peers = max(1, max_peers)
+        self.peers: List[str] = []
+        for p in peers:
+            self.add_peer(p)
         self.p2p_token = p2p_token
         self.mine_token = mine_token
         self.allow_unauthenticated_mine = allow_unauthenticated_mine
         self.rate_limit_per_min = rate_limit_per_min
         self._rate_buckets: Dict[str, Deque[float]] = defaultdict(deque)
         self._rate_lock = threading.Lock()
+        self._sync_stop = threading.Event()
+        self._sync_thread: Optional[threading.Thread] = None
         self._ssl_ctx: Optional[ssl.SSLContext] = (
             ssl.create_default_context(cafile=tls_ca) if tls_ca else None
         )
@@ -59,6 +73,50 @@ class NodeEngine:
         self.db_path = os.path.join(self.data_dir, f"chain_{port}.db")
         self._init_db()
         self._load_if_exists()
+
+    def add_peer(self, url: str) -> bool:
+        """Validate, normalize, and register a peer URL up to max_peers."""
+        if not isinstance(url, str):
+            return False
+        cleaned = url.strip().rstrip("/")
+        if not cleaned:
+            return False
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False
+        if self.self_url and cleaned == self.self_url:
+            return False
+        with self._peers_lock:
+            if cleaned in self.peers or len(self.peers) >= self.max_peers:
+                return False
+            self.peers.append(cleaned)
+            return True
+
+    def get_peers(self) -> List[str]:
+        with self._peers_lock:
+            return list(self.peers)
+
+    def start_background_sync(self, interval_sec: float = DEFAULT_SYNC_INTERVAL_SEC) -> None:
+        """Start periodic background sync + peer exchange loop."""
+        if interval_sec <= 0 or (self._sync_thread is not None and self._sync_thread.is_alive()):
+            return
+        self._sync_stop.clear()
+
+        def _loop() -> None:
+            while not self._sync_stop.wait(interval_sec):
+                try:
+                    self.sync_from_peers()
+                except Exception as exc:  # pragma: no cover - defensive loop guard
+                    logger.warning("Background sync iteration failed: %s", exc)
+
+        self._sync_thread = threading.Thread(target=_loop, name="localchain-autosync", daemon=True)
+        self._sync_thread.start()
+
+    def stop_background_sync(self, timeout: float = 2.0) -> None:
+        self._sync_stop.set()
+        if self._sync_thread is not None:
+            self._sync_thread.join(timeout=timeout)
+            self._sync_thread = None
 
     def check_rate_limit(self, client_ip: str) -> bool:
         """Sliding 60s window per-IP rate limiter. Returns True if allowed."""
@@ -224,9 +282,28 @@ class NodeEngine:
             return True, "SYNCED_HEAVIEST_CHAIN"
         return False, "ERR_ORPHAN_OR_LESS_WORK"
 
+    def _discover_peers_from(self, peer: str) -> None:
+        try:
+            peers_req = (
+                urllib.request.Request(f"{peer}/peers", headers=self._p2p_headers())
+                if self.p2p_token
+                else f"{peer}/peers"
+            )
+            with self._urlopen(peers_req, timeout=2) as resp:
+                payload = json.loads(resp.read(MAX_HTTP_BODY_BYTES).decode("utf-8"))
+            if isinstance(payload, dict) and isinstance(payload.get("peers"), list):
+                for candidate_url in payload["peers"]:
+                    if self.add_peer(candidate_url):
+                        logger.info("Discovered new peer %s via %s", candidate_url, peer)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                logger.warning("Peer discovery failed from %s: %s", peer, exc)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError, TypeError, AssertionError) as exc:
+            logger.debug("Peer discovery skipped for %s: %s", peer, exc)
+
     def sync_from_peers(self) -> bool:
         updated = False
-        for peer in self.peers:
+        for peer in self.get_peers():
             try:
                 status_req = (
                     urllib.request.Request(f"{peer}/status", headers=self._p2p_headers())
@@ -245,9 +322,18 @@ class NodeEngine:
                     peer_backends.get("pow_backend") != local_backends["pow_backend"]
                     or peer_backends.get("ml_dsa_65_backend") != local_backends["ml_dsa_65_backend"]
                 ):
+                    logger.warning(
+                        "Skipping peer %s due to backend mismatch: peer=%s local=%s",
+                        peer,
+                        peer_backends,
+                        local_backends,
+                    )
                     continue
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError, TypeError):
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                logger.warning("Sync status check failed for peer %s: %s", peer, exc)
                 continue
+
+            self._discover_peers_from(peer)
 
             with self.lock:
                 if peer_work <= self.state.total_work:
@@ -266,19 +352,28 @@ class NodeEngine:
                     )
                     with self._urlopen(chain_req, timeout=5) as resp:
                         page = json.loads(resp.read(MAX_HTTP_BODY_BYTES).decode("utf-8"))
-                except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError):
+                except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+                    logger.warning("Sync page fetch failed from %s (from_height=%d): %s", peer, next_h, exc)
                     valid = False
                     break
                 if not isinstance(page, list) or not page:
+                    logger.warning("Sync received empty or invalid page from %s (from_height=%d)", peer, next_h)
                     valid = False
                     break
                 for raw in page:
                     try:
                         blk = Block.from_dict(raw)
-                        ok, _ = candidate.apply_block(blk)
-                    except (KeyError, ValueError, TypeError, AttributeError):
+                        ok, reason = candidate.apply_block(blk)
+                    except (KeyError, ValueError, TypeError, AttributeError) as exc:
                         ok = False
+                        reason = f"malformed block: {exc}"
                     if not ok:
+                        logger.warning(
+                            "Sync rejected block from %s (height=%s): %s",
+                            peer,
+                            raw.get("height") if isinstance(raw, dict) else "?",
+                            reason,
+                        )
                         valid = False
                         break
                 if not valid:
@@ -293,20 +388,27 @@ class NodeEngine:
                     updated = True
         return updated
 
+    def _post_peer(self, peer: str, path: str, data: bytes, headers: Dict[str, str]) -> None:
+        req = urllib.request.Request(
+            f"{peer}{path}",
+            data=data,
+            headers=headers,
+            method="POST",
+        )
+        try:
+            self._urlopen(req, timeout=3).close()
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            logger.warning("Broadcast %s -> %s failed: %s", path, peer, exc)
+
     def _broadcast(self, path: str, payload: Dict[str, Any]) -> None:
         data = json.dumps(payload).encode("utf-8")
         headers = self._p2p_headers({"Content-Type": "application/json"})
-        for peer in self.peers:
-            req = urllib.request.Request(
-                f"{peer}{path}",
-                data=data,
-                headers=headers,
-                method="POST",
-            )
-            try:
-                self._urlopen(req, timeout=2).close()
-            except (urllib.error.URLError, TimeoutError):
-                pass
+        for peer in self.get_peers():
+            threading.Thread(
+                target=self._post_peer,
+                args=(peer, path, data, headers),
+                daemon=True,
+            ).start()
 
 
 def _render_dashboard(engine: NodeEngine) -> str:
@@ -410,8 +512,10 @@ def make_handler(engine: NodeEngine):
                         "mempool_size": len(engine.mempool),
                         "active_rules": engine.state.active_rules,
                         "crypto_backends": get_crypto_backend_info(),
-                        "peers": engine.peers,
+                        "peers": engine.get_peers(),
                     })
+            elif path == "/peers":
+                self._send_json(200, {"peers": engine.get_peers()})
             elif path == "/chain":
                 try:
                     from_h = max(0, int(qs.get("from_height", ["0"])[0]))
@@ -523,6 +627,8 @@ def main() -> None:
     parser.add_argument("--p2p-token", default=os.environ.get("LOCALCHAIN_P2P_TOKEN", ""), help="Shared P2P auth token")
     parser.add_argument("--mine-token", default=os.environ.get("LOCALCHAIN_MINE_TOKEN", ""), help="Auth token required for POST /mine")
     parser.add_argument("--rate-limit", type=int, default=DEFAULT_RATE_LIMIT_PER_MIN, help="Max requests/min per IP (0=disabled)")
+    parser.add_argument("--sync-interval", type=float, default=DEFAULT_SYNC_INTERVAL_SEC, help="Background auto-sync interval in seconds (0=disabled)")
+    parser.add_argument("--self-url", default="", help="Own advertised URL excluded from peer exchange")
     args = parser.parse_args()
 
     is_loopback = args.host in ("localhost", "127.0.0.1", "::1")
@@ -536,6 +642,7 @@ def main() -> None:
         tls_ca=args.tls_ca,
         rate_limit_per_min=args.rate_limit,
         allow_unauthenticated_mine=is_loopback,
+        self_url=args.self_url,
     )
     server = ThreadingHTTPServer((args.host, args.port), make_handler(engine))
     scheme = "http"
@@ -544,10 +651,13 @@ def main() -> None:
         ctx.load_cert_chain(certfile=args.tls_cert, keyfile=args.tls_key)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
         scheme = "https"
-    print(f"ChronoCoin node listening on {scheme}://{args.host}:{args.port} (peers={peers})")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    engine.start_background_sync(args.sync_interval)
+    print(f"ChronoCoin node listening on {scheme}://{args.host}:{args.port} (peers={engine.get_peers()}, sync_interval={args.sync_interval}s)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
+        engine.stop_background_sync()
         server.shutdown()
 
 

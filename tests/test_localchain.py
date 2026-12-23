@@ -1420,5 +1420,84 @@ class TestLocalChain(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+    def test_peer_discovery_and_validation_caps(self):
+        import json
+        import shutil
+        import tempfile
+        import unittest.mock as mock
+        from localchain.crypto import get_crypto_backend_info
+        from localchain.node import NodeEngine
+
+        tmp = tempfile.mkdtemp(prefix="lc_peer_disc_")
+        try:
+            node = NodeEngine(
+                port=9520,
+                data_dir=tmp,
+                peers=["https://peer-a:8001/"],
+                self_url="https://self-node:8001",
+                max_peers=3,
+            )
+            self.assertEqual(node.get_peers(), ["https://peer-a:8001"])
+            self.assertFalse(node.add_peer("ftp://bad-scheme:8001"))
+            self.assertFalse(node.add_peer("not-a-url"))
+            self.assertFalse(node.add_peer("https://self-node:8001/"))
+            self.assertFalse(node.add_peer("https://peer-a:8001"))
+
+            def fake_urlopen(url, timeout=0):
+                resp = mock.MagicMock()
+                if url.endswith("/status"):
+                    payload = {
+                        "height": 0,
+                        "total_work": 64,
+                        "crypto_backends": get_crypto_backend_info(),
+                    }
+                elif url.endswith("/peers"):
+                    payload = {
+                        "peers": [
+                            "https://self-node:8001",
+                            "https://peer-b:8001/",
+                            "javascript:alert(1)",
+                            "https://peer-c:8001",
+                            "https://peer-overflow:8001",
+                        ]
+                    }
+                else:
+                    raise AssertionError(f"unexpected URL: {url}")
+                resp.read.return_value = json.dumps(payload).encode("utf-8")
+                resp.__enter__.return_value = resp
+                resp.__exit__.return_value = False
+                return resp
+
+            with mock.patch("localchain.node.urllib.request.urlopen", side_effect=fake_urlopen):
+                node.sync_from_peers()
+
+            # Capped at max_peers=3, excluding self, duplicates, and invalid schemes
+            self.assertEqual(
+                node.get_peers(),
+                ["https://peer-a:8001", "https://peer-b:8001", "https://peer-c:8001"],
+            )
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_background_auto_sync_loop_stops_cleanly(self):
+        import shutil
+        import tempfile
+        import threading
+        import unittest.mock as mock
+        from localchain.node import NodeEngine
+
+        tmp = tempfile.mkdtemp(prefix="lc_autosync_")
+        try:
+            node = NodeEngine(port=9521, data_dir=tmp, peers=[])
+            called = threading.Event()
+            with mock.patch.object(node, "sync_from_peers", side_effect=lambda: called.set() or False):
+                node.start_background_sync(interval_sec=0.05)
+                self.assertTrue(called.wait(timeout=1.5), "background sync did not trigger")
+                node.stop_background_sync(timeout=1.5)
+                self.assertIsNone(node._sync_thread)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

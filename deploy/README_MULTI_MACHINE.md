@@ -25,9 +25,11 @@ Copy `certs/ca.crt` plus each machine's `nodeX.crt` and `nodeX.key` to the corre
 ## 2. Set Shared Tokens on Each Machine
 
 ```bash
-export LOCALCHAIN_P2P_TOKEN="replace-with-random-32-byte-hex"
-export LOCALCHAIN_MINE_TOKEN="replace-with-local-admin-token"
+export LOCALCHAIN_P2P_TOKEN="$(openssl rand -hex 32)"
+export LOCALCHAIN_MINE_TOKEN="$(openssl rand -hex 32)"
 ```
+
+*(Generate once on your coordinator machine and reuse the exact same values on every machine.)*
 
 ## 3. Start the Nodes
 
@@ -71,4 +73,5 @@ If one machine falls back to `blake2b-1mib-fallback` or lacks `liboqs`, `sync_fr
 - Non-loopback nodes automatically reject unauthenticated `POST /mine` requests unless `LOCALCHAIN_MINE_TOKEN` / `--mine-token` is provided.
 - `randomx_pow_hash` uses deterministic epoch seed rotation (`20` blocks on testnet, `2,048` blocks on planned mainnet); verify `crypto_backends.randomx_seed_mode` is `"epoch-rotated"` on every machine.
 - Use `--tls-ca`, `--p2p-token` (`LOCALCHAIN_P2P_TOKEN`), and `--mine-token` (`LOCALCHAIN_MINE_TOKEN`) when interacting with hardened HTTPS nodes via `localchain.cli`.
+- **WSL2 Ubuntu LAN notes:** On Windows hosts running WSL2 NAT, forward TCP `8001` with `netsh interface portproxy` + a Windows Firewall inbound allow rule so LAN peers can reach the node. On Ubuntu 26.04 (Python 3.14), `coincurve` may fail to build from source; ECDSA falls back cleanly to system `openssl` CLI while `librandomx.so` and `liboqs.so` build natively.
 - Test coins on `localchain-testnet-v1` have zero real-world value.

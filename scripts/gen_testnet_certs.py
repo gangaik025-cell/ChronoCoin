@@ -20,6 +20,9 @@ def generate_ca(out_dir: str) -> None:
         "openssl", "req", "-x509", "-new", "-nodes",
         "-key", ca_key, "-sha256", "-days", "365",
         "-subj", "/CN=LocalChain-Testnet-CA",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+        "-addext", "subjectKeyIdentifier=hash",
         "-out", ca_crt,
     ])
 
@@ -37,7 +40,14 @@ def generate_node_cert(out_dir: str, name: str, san: str, ca_dir: str) -> None:
     _run(["openssl", "req", "-new", "-key", node_key, "-subj", f"/CN={name}", "-out", node_csr])
 
     with tempfile.NamedTemporaryFile("w", suffix=".ext", delete=False) as ext:
-        ext.write(f"subjectAltName={san}\nextendedKeyUsage=serverAuth\n")
+        ext.write(
+            "basicConstraints=CA:FALSE\n"
+            "keyUsage=critical,digitalSignature,keyEncipherment\n"
+            "extendedKeyUsage=serverAuth\n"
+            "subjectKeyIdentifier=hash\n"
+            "authorityKeyIdentifier=keyid,issuer\n"
+            f"subjectAltName={san}\n"
+        )
         ext_path = ext.name
     try:
         _run([
