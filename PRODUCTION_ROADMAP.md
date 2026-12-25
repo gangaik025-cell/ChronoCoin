@@ -1,23 +1,26 @@
 # ChronoCoin Production Currency Roadmap
 
-> **Honest Baseline (2026-12-23):** ChronoCoin currently exists as a working **v0.3 private-LAN testnet prototype** (Python + native `librandomx` + native `liboqs`). It has passed 3-machine LAN convergence (`Mac arm64 ↔ Win1 WSL2 x86_64 ↔ Win2 WSL2 x86_64`), ML-DSA-65 (`v2`) multi-hop gossip, cross-backend ECDSA (`v1`), and disconnect/resync.  
+> **Honest Baseline (2026-12-26):** ChronoCoin currently has (1) a working **v0.3 private-LAN testnet prototype** (Python + native `librandomx` + native `liboqs`, passed 3-machine LAN convergence on 2026-12-22) and (2) an early **Rust node core (`chronocoin-rs/`)** with `14/14` passing tests (`CC01` binary codec, consensus rules, pure-Rust `secp256k1` low-S, native `liboqs`/`librandomx` FFI, binary-native `ChainState` with reorgs, atomic `BlockStore`, CLI, and loopback binary TCP P2P).  
 > **It is NOT ready for real money or the public internet.** Nothing below may be marked complete without verifiable artifacts, code, or independent external review.
 
 ## Phase 1 — Formal Consensus Specification *(In Progress)*
 - [x] Draft code-verified `SPEC.md` from `localchain/chain.py`, `localchain/crypto.py`, and `localchain/node.py`.
-- [ ] Replace JSON hashing (`header_bytes()`, `signing_bytes()`, `tx_id()`) with a canonical little-endian binary wire format (v1 spec).
-- [ ] Publish deterministic cross-language test vectors (`vectors/*.json`) covering valid/invalid blocks, txs, RandomX epoch switches, ECDSA low-S, and ML-DSA-65.
+- [x] Implement canonical little-endian `CC01` binary wire format (`localchain/wire.py` and `chronocoin-rs/src/wire.rs`).
+- [x] Publish initial cross-language test vectors (`vectors/protocol_v1_vectors.json`) verified byte-for-byte in Python and Rust.
+- [ ] Expand test vectors to cover invalid blocks, invalid txs, RandomX epoch switches, ECDSA low-S, and ML-DSA-65.
 - [ ] Finalize mainnet governance policy decision (recommended: fixed consensus parameters rather than coin-weighted on-chain voting).
 
-## Phase 2 — Production Node Core & Binary P2P Network *(Not Started)*
-- [ ] Implement reference production node core in Rust (memory-safe, compiled binaries for Linux/macOS/Windows) validated differentially against Python test vectors.
-- [ ] Replace HTTP/JSON + shared P2P tokens with a permissionless binary P2P protocol (persistent TCP/QUIC connections, length-prefixed framing, protocol version handshake).
-- [ ] Add DNS seeds, peer address gossip, inbound/outbound connection caps, subnet bucketing (eclipse/Sybil resistance), exponential backoff, and misbehavior ban scoring.
+## Phase 2 — Production Node Core & Binary P2P Network *(In Progress)*
+- [x] Scaffold Rust node core (`chronocoin-rs/`) with `secp256k1` low-S, native `liboqs` ML-DSA-65, native `librandomx` light mode, consensus validation, reorgs, and CLI (`status`, `mine`, `keygen`, `serve`, `sync`).
+- [x] Replace HTTP/JSON + shared P2P tokens in `chronocoin-rs/` with `CC01` binary TCP framing, `Hello` handshake (`protocol_version`, `chain_id`, `genesis_hash`), `GetBlocks`/`Block` sync, `Tx` relay, `MAX_PEERS` cap, and misbehavior ban scoring (tested over `127.0.0.1` loopback).
+- [x] Enforce RandomX consensus-only in `chronocoin-rs/` (no BLAKE2b fallback in Rust core).
+- [ ] Add DNS seeds, peer address gossip, inbound/outbound connection caps, subnet bucketing (eclipse/Sybil resistance), and exponential backoff.
 - [ ] Implement header-first Initial Block Download (IBD), orphan block pool, and compact block relay.
-- [ ] Enforce RandomX consensus-only (remove BLAKE2b fallback from consensus builds).
+- [ ] Cross-platform release builds (Linux x86_64, macOS arm64, Windows x86_64) verified on separate machines.
 
-## Phase 3 — Storage, Fee Market & Wallet Hardening *(Not Started)*
-- [ ] Replace single-table JSON-in-SQLite with an indexed, atomic state database (e.g., RocksDB / LMDB) with fast reorg rollback and crash recovery.
+## Phase 3 — Storage, Fee Market & Wallet Hardening *(In Progress)*
+- [x] Implement pure-stdlib atomic binary block log (`blocks.bin`) with `sha256d` checksums, torn crash-tail truncation, `fsync`, and atomic `rename` on reorg (`chronocoin-rs/src/storage.rs`).
+- [ ] Upgrade to an indexed state database (e.g., RocksDB / LMDB) with fast O(1) account lookups and reorg rollback.
 - [ ] Implement mempool eviction, minimum relay fee, dust/weight limits accounting for `3,309`B ML-DSA-65 signatures, and anti-spam protections.
 - [ ] Build deterministic seed-phrase recovery (HD derivation for `v1` and `v2`) and reproducible, signed release builds.
 

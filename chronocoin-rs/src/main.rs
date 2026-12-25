@@ -1,11 +1,14 @@
-//! Standalone ChronoCoin Rust node CLI (`chronocoin-node`).
+//! Standalone ChronoCoin Rust node CLI (`chronocoin-core`).
 //!
 //! Subcommands:
 //!   status --data-dir <dir>
 //!   mine   --data-dir <dir> --miner <addr> [--count <n>]
 //!   keygen --version <1|2>
+//!   serve  --data-dir <dir> [--bind <host:port>] [--peer <host:port>]
+//!   sync   --data-dir <dir> --peer <host:port>
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chronocoin_core::chain::ChainState;
 use chronocoin_core::constants::{
@@ -13,6 +16,7 @@ use chronocoin_core::constants::{
 };
 use chronocoin_core::crypto::{encode_address, encode_secp256k1_spki_der, verify_address};
 use chronocoin_core::native::{MlDsa65, RandomXLight};
+use chronocoin_core::p2p::P2pNode;
 use chronocoin_core::storage::{load_or_init_chain, BlockStore};
 use k256::ecdsa::SigningKey;
 
@@ -34,13 +38,29 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
     None
 }
 
+fn flag_values(args: &[String], flag: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < args.len() {
+        if args[i] == flag {
+            out.push(args[i + 1].clone());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 fn print_usage() {
     eprintln!(
-        "chronocoin-node (experimental, unaudited testnet prototype)\n\n\
+        "chronocoin-core (experimental, unaudited testnet prototype)\n\n\
          Usage:\n\
-           chronocoin-node status --data-dir <DIR>\n\
-           chronocoin-node mine   --data-dir <DIR> --miner <ADDR> [--count <N>]\n\
-           chronocoin-node keygen --version <1|2>"
+           chronocoin-core status --data-dir <DIR>\n\
+           chronocoin-core mine   --data-dir <DIR> --miner <ADDR> [--count <N>]\n\
+           chronocoin-core keygen --version <1|2>\n\
+           chronocoin-core serve  --data-dir <DIR> [--bind <HOST:PORT>] [--peer <HOST:PORT> ...]\n\
+           chronocoin-core sync   --data-dir <DIR> --peer <HOST:PORT>"
     );
 }
 
@@ -61,8 +81,8 @@ fn main() {
                 RandomXLight::load(DEFAULT_RANDOMX_SEED_KEY).expect("load native librandomx");
             let mldsa = MlDsa65::load().ok();
             let base = ChainState::testnet(TESTNET_HALVING_INTERVAL, TESTNET_RANDOMX_SEED_INTERVAL);
-            let chain =
-                load_or_init_chain(&store, base, now_utc(), &mut rx, mldsa.as_ref()).expect("load chain");
+            let chain = load_or_init_chain(&store, base, now_utc(), &mut rx, mldsa.as_ref())
+                .expect("load chain");
             println!("chain_id:      {}", chain.chain_id);
             println!("height:        {}", chain.height());
             println!("tip_hash:      {}", hex::encode(chain.tip_hash()));
@@ -91,8 +111,8 @@ fn main() {
                 RandomXLight::load(DEFAULT_RANDOMX_SEED_KEY).expect("load native librandomx");
             let mldsa = MlDsa65::load().ok();
             let base = ChainState::testnet(TESTNET_HALVING_INTERVAL, TESTNET_RANDOMX_SEED_INTERVAL);
-            let mut chain =
-                load_or_init_chain(&store, base, now_utc(), &mut rx, mldsa.as_ref()).expect("load chain");
+            let mut chain = load_or_init_chain(&store, base, now_utc(), &mut rx, mldsa.as_ref())
+                .expect("load chain");
 
             for _ in 0..count {
                 let prev_ts = chain.blocks.last().unwrap().header.timestamp;
@@ -113,6 +133,85 @@ fn main() {
             }
             let bal = chain.balances.get(&miner).copied().unwrap_or(0);
             println!("miner_balance: {} base units", bal);
+        }
+        "serve" => {
+            let data_dir = flag_value(rest, "--data-dir").unwrap_or_else(|| "./rs_data".into());
+            let bind_addr =
+                flag_value(rest, "--bind").unwrap_or_else(|| "127.0.0.1:18333".into());
+            let peers = flag_values(rest, "--peer");
+
+            let store = BlockStore::open(&data_dir).expect("open BlockStore");
+            let mut rx =
+                RandomXLight::load(DEFAULT_RANDOMX_SEED_KEY).expect("load native librandomx");
+            let mldsa = MlDsa65::load().ok();
+            let base = ChainState::testnet(TESTNET_HALVING_INTERVAL, TESTNET_RANDOMX_SEED_INTERVAL);
+            let chain = load_or_init_chain(&store, base, now_utc(), &mut rx, mldsa.as_ref())
+                .expect("load chain");
+            let start_height = chain.height();
+            let start_tip = hex::encode(chain.tip_hash());
+
+            let node = P2pNode::new(chain, store);
+            for p in &peers {
+                node.add_peer(p);
+            }
+            let listening = node.spawn_server(&bind_addr).expect("start P2P TCP server");
+            println!("chronocoin-core P2P listening on {listening}");
+            println!("height={start_height} tip={start_tip}");
+
+            for p in &peers {
+                match node.sync_from_peer(p, now_utc(), &mut rx, mldsa.as_ref()) {
+                    Ok(n) => println!("initial sync from {p}: +{n} blocks"),
+                    Err(e) => eprintln!("initial sync from {p} failed: {e}"),
+                }
+            }
+            println!("Press Ctrl+C to stop.");
+            loop {
+                thread::sleep(Duration::from_secs(10));
+                let active_peers: Vec<String> = node.peers.lock().unwrap().iter().cloned().collect();
+                for p in active_peers {
+                    if let Ok(n) = node.sync_from_peer(&p, now_utc(), &mut rx, mldsa.as_ref()) {
+                        if n > 0 {
+                            let c = node.chain.lock().unwrap();
+                            println!(
+                                "synced +{n} from {p} -> height={} tip={}",
+                                c.height(),
+                                hex::encode(c.tip_hash())
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        "sync" => {
+            let data_dir = flag_value(rest, "--data-dir").unwrap_or_else(|| "./rs_data".into());
+            let peer = flag_value(rest, "--peer").unwrap_or_else(|| {
+                eprintln!("--peer <HOST:PORT> is required");
+                std::process::exit(1);
+            });
+            let store = BlockStore::open(&data_dir).expect("open BlockStore");
+            let mut rx =
+                RandomXLight::load(DEFAULT_RANDOMX_SEED_KEY).expect("load native librandomx");
+            let mldsa = MlDsa65::load().ok();
+            let base = ChainState::testnet(TESTNET_HALVING_INTERVAL, TESTNET_RANDOMX_SEED_INTERVAL);
+            let chain = load_or_init_chain(&store, base, now_utc(), &mut rx, mldsa.as_ref())
+                .expect("load chain");
+
+            let node = P2pNode::new(chain, store);
+            match node.sync_from_peer(&peer, now_utc(), &mut rx, mldsa.as_ref()) {
+                Ok(n) => {
+                    let c = node.chain.lock().unwrap();
+                    println!(
+                        "synced={n} height={} tip={} total_work={}",
+                        c.height(),
+                        hex::encode(c.tip_hash()),
+                        c.total_work
+                    );
+                }
+                Err(e) => {
+                    eprintln!("sync failed: {e}");
+                    std::process::exit(1);
+                }
+            }
         }
         "keygen" => {
             let ver: u8 = flag_value(rest, "--version")
