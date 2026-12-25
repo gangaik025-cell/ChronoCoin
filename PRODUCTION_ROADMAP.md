@@ -14,7 +14,8 @@
 - [x] Scaffold Rust node core (`chronocoin-rs/`) with `secp256k1` low-S, native `liboqs` ML-DSA-65, native `librandomx` light mode, consensus validation, reorgs, and CLI (`status`, `mine`, `keygen`, `serve`, `sync`).
 - [x] Replace HTTP/JSON + shared P2P tokens in `chronocoin-rs/` with `CC01` binary TCP framing, `Hello` handshake (`protocol_version`, `chain_id`, `genesis_hash`), `GetBlocks`/`Block` sync, `Tx` relay, `MAX_PEERS` cap, and misbehavior ban scoring (tested over `127.0.0.1` loopback).
 - [x] Enforce RandomX consensus-only in `chronocoin-rs/` (no BLAKE2b fallback in Rust core).
-- [ ] Add DNS seeds, peer address gossip, inbound/outbound connection caps, subnet bucketing (eclipse/Sybil resistance), and exponential backoff.
+- [x] Add peer address gossip (`GetPeers`/`Peers`), inbound/outbound connection caps (`24`/`8`), `/16` IPv4 (`/32` IPv6) subnet bucketing (basic eclipse/Sybil resistance), and exponential reconnect backoff in `chronocoin-rs/src/p2p.rs` *(DNS seeds still pending)*.
+- [ ] Add DNS seeds for initial public peer bootstrapping.
 - [ ] Implement header-first Initial Block Download (IBD), orphan block pool, and compact block relay.
 - [ ] Cross-platform release builds (Linux x86_64, macOS arm64, Windows x86_64) verified on separate machines.
 

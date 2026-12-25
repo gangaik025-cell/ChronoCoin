@@ -122,3 +122,44 @@ fn binary_tcp_p2p_syncs_mldsa65_blocks_and_rejects_foreign_chain() {
     let _ = std::fs::remove_dir_all(&dir_b);
     let _ = std::fs::remove_dir_all(&dir_c);
 }
+
+#[test]
+fn p2p_gossips_peers_over_binary_tcp() {
+    let mut rx = RandomXLight::load(DEFAULT_RANDOMX_SEED_KEY)
+        .expect("load ../localchain/native/librandomx.dylib");
+    let mldsa = MlDsa65::load().expect("load ../localchain/native/liboqs.dylib");
+    let now_utc = 1_700_000_200;
+
+    let dir_a = temp_dir("gossip_a");
+    let store_a = BlockStore::open(&dir_a).unwrap();
+    let chain_a = load_or_init_chain(
+        &store_a,
+        ChainState::testnet(TESTNET_HALVING_INTERVAL, 2),
+        now_utc,
+        &mut rx,
+        Some(&mldsa),
+    )
+    .unwrap();
+    let node_a = P2pNode::new(chain_a, store_a);
+    node_a.add_peer("198.51.100.10:9000");
+    let addr_a = node_a.spawn_server("127.0.0.1:0").expect("start node A");
+
+    let dir_b = temp_dir("gossip_b");
+    let store_b = BlockStore::open(&dir_b).unwrap();
+    let chain_b = load_or_init_chain(
+        &store_b,
+        ChainState::testnet(TESTNET_HALVING_INTERVAL, 2),
+        now_utc,
+        &mut rx,
+        Some(&mldsa),
+    )
+    .unwrap();
+    let node_b = P2pNode::new(chain_b, store_b);
+
+    let learned = node_b.discover_peers(&addr_a).expect("discover peers");
+    assert_eq!(learned, 1);
+    assert!(node_b.peers.lock().unwrap().contains("198.51.100.10:9000"));
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}

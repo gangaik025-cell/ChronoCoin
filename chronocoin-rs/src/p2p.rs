@@ -2,12 +2,13 @@
 //!
 //! Features:
 //! - Strict `Hello` handshake (`protocol_version`, `chain_id`, `genesis_hash`)
-//! - `GetBlocks` / `Block` sync, `Tx` relay, `Ping`/`Pong`, `GetPeers`/`Peers`
-//! - `MAX_FRAME_BYTES` cap, short socket timeouts, peer cap (`32`), and misbehavior tracking.
+//! - `GetBlocks` / `Block` sync, `Tx` relay, `Ping`/`Pong`, `GetPeers`/`Peers` gossip
+//! - `MAX_FRAME_BYTES` cap, short socket timeouts, inbound/outbound caps (`24`/`8`),
+//!   `/16` IPv4 (`/32` IPv6) subnet bucketing, exponential reconnect backoff, and ban scoring.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -19,8 +20,101 @@ use crate::wire::{decode_tx_v1, encode_frame_v1, encode_tx_v1, WireError, MAX_FR
 
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_PEERS: usize = 32;
+pub const MAX_INBOUND_PEERS: usize = 24;
+pub const MAX_OUTBOUND_PEERS: usize = 8;
+pub const MAX_PEERS_PER_SUBNET: usize = 4;
+pub const MAX_GOSSIP_PEERS: usize = 16;
 pub const BAN_THRESHOLD: u32 = 5;
+pub const BACKOFF_BASE_SECS: u64 = 2;
+pub const BACKOFF_MAX_SECS: u64 = 300;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerKind {
+    Inbound,
+    Outbound,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PeerBackoff {
+    pub failures: u32,
+    pub next_retry_unix: u64,
+}
+
+/// Extract a `/16` IPv4 or `/32` IPv6 subnet bucket key for basic eclipse/Sybil resistance.
+pub fn subnet_key(addr: &str) -> String {
+    if let Ok(sock) = addr.parse::<SocketAddr>() {
+        return match sock.ip() {
+            IpAddr::V4(v4) => {
+                let o = v4.octets();
+                format!("{}.{}", o[0], o[1])
+            }
+            IpAddr::V6(v6) => {
+                let s = v6.segments();
+                format!("{:x}:{:x}", s[0], s[1])
+            }
+        };
+    }
+    let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr);
+    host.trim_matches(['[', ']']).to_ascii_lowercase()
+}
+
+pub fn encode_peers(peers: &[String]) -> Vec<u8> {
+    let capped = &peers[..peers.len().min(MAX_GOSSIP_PEERS)];
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&(capped.len() as u32).to_le_bytes());
+    for p in capped {
+        let b = p.as_bytes();
+        let len = b.len().min(128);
+        buf.extend_from_slice(&(len as u32).to_le_bytes());
+        buf.extend_from_slice(&b[..len]);
+    }
+    buf
+}
+
+pub fn decode_peers(buf: &[u8]) -> Result<Vec<String>, WireError> {
+    if buf.len() < 4 {
+        return Err(WireError::Truncated("peers count"));
+    }
+    let count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
+    if count > MAX_GOSSIP_PEERS {
+        return Err(WireError::LengthExceeded {
+            field: "peers_count",
+            len: count,
+            max: MAX_GOSSIP_PEERS,
+        });
+    }
+    let mut off = 4usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let end = off.checked_add(4).ok_or(WireError::Truncated("peer len"))?;
+        if end > buf.len() {
+            return Err(WireError::Truncated("peer len"));
+        }
+        let len = u32::from_le_bytes(buf[off..end].try_into().unwrap()) as usize;
+        off = end;
+        if len == 0 || len > 128 {
+            return Err(WireError::LengthExceeded {
+                field: "peer_addr",
+                len,
+                max: 128,
+            });
+        }
+        let s_end = off.checked_add(len).ok_or(WireError::Truncated("peer addr"))?;
+        if s_end > buf.len() {
+            return Err(WireError::Truncated("peer addr"));
+        }
+        let addr = std::str::from_utf8(&buf[off..s_end])
+            .map_err(|_| WireError::InvalidUtf8("peer_addr"))?
+            .to_owned();
+        off = s_end;
+        out.push(addr);
+    }
+    if off != buf.len() {
+        return Err(WireError::TrailingBytes("peers"));
+    }
+    Ok(out)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -136,7 +230,9 @@ pub struct P2pNode {
     pub chain: Arc<Mutex<ChainState>>,
     pub store: Arc<BlockStore>,
     pub peers: Arc<Mutex<HashSet<String>>>,
+    pub peer_kinds: Arc<Mutex<HashMap<String, PeerKind>>>,
     pub scores: Arc<Mutex<HashMap<String, u32>>>,
+    pub backoff: Arc<Mutex<HashMap<String, PeerBackoff>>>,
 }
 
 impl P2pNode {
@@ -145,20 +241,56 @@ impl P2pNode {
             chain: Arc::new(Mutex::new(chain)),
             store: Arc::new(store),
             peers: Arc::new(Mutex::new(HashSet::new())),
+            peer_kinds: Arc::new(Mutex::new(HashMap::new())),
             scores: Arc::new(Mutex::new(HashMap::new())),
+            backoff: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     pub fn add_peer(&self, addr: &str) -> bool {
+        self.add_peer_with_kind(addr, PeerKind::Outbound)
+    }
+
+    /// Admit a peer enforcing ban checks, global cap, directional cap, and `/16` subnet cap.
+    pub fn add_peer_with_kind(&self, addr: &str, kind: PeerKind) -> bool {
         let trimmed = addr.trim();
-        if trimmed.is_empty() || trimmed.len() > 128 {
+        if trimmed.is_empty()
+            || trimmed.len() > 128
+            || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
             return false;
         }
+        if *self.scores.lock().unwrap().get(trimmed).unwrap_or(&0) >= BAN_THRESHOLD {
+            return false;
+        }
+
         let mut peers = self.peers.lock().unwrap();
-        if peers.len() >= MAX_PEERS && !peers.contains(trimmed) {
+        if peers.contains(trimmed) {
             return false;
         }
-        peers.insert(trimmed.to_string())
+        if peers.len() >= MAX_PEERS {
+            return false;
+        }
+
+        let mut kinds = self.peer_kinds.lock().unwrap();
+        let dir_count = kinds.values().filter(|&&k| k == kind).count();
+        let dir_cap = match kind {
+            PeerKind::Inbound => MAX_INBOUND_PEERS,
+            PeerKind::Outbound => MAX_OUTBOUND_PEERS,
+        };
+        if dir_count >= dir_cap {
+            return false;
+        }
+
+        let bucket = subnet_key(trimmed);
+        let subnet_count = peers.iter().filter(|p| subnet_key(p) == bucket).count();
+        if subnet_count >= MAX_PEERS_PER_SUBNET {
+            return false;
+        }
+
+        peers.insert(trimmed.to_string());
+        kinds.insert(trimmed.to_string(), kind);
+        true
     }
 
     pub fn record_misbehavior(&self, peer: &str, penalty: u32) -> bool {
@@ -166,6 +298,32 @@ impl P2pNode {
         let entry = scores.entry(peer.to_string()).or_insert(0);
         *entry = entry.saturating_add(penalty);
         *entry >= BAN_THRESHOLD
+    }
+
+    pub fn record_dial_failure(&self, peer: &str, now_utc: u64) -> u64 {
+        let mut map = self.backoff.lock().unwrap();
+        let entry = map.entry(peer.to_string()).or_default();
+        entry.failures = entry.failures.saturating_add(1);
+        let shift = (entry.failures - 1).min(20);
+        let delay = BACKOFF_BASE_SECS
+            .saturating_mul(1u64 << shift)
+            .min(BACKOFF_MAX_SECS);
+        entry.next_retry_unix = now_utc.saturating_add(delay);
+        delay
+    }
+
+    pub fn record_dial_success(&self, peer: &str) {
+        self.backoff.lock().unwrap().remove(peer);
+    }
+
+    pub fn can_dial(&self, peer: &str, now_utc: u64) -> bool {
+        if *self.scores.lock().unwrap().get(peer).unwrap_or(&0) >= BAN_THRESHOLD {
+            return false;
+        }
+        match self.backoff.lock().unwrap().get(peer) {
+            Some(b) => now_utc >= b.next_retry_unix,
+            None => true,
+        }
     }
 
     fn local_hello(&self) -> HelloMsg {
@@ -198,6 +356,54 @@ impl P2pNode {
         Ok(local_addr)
     }
 
+    /// Ask `peer_addr` for its known peers via `GetPeers` and admit valid non-banned addresses.
+    pub fn discover_peers(&self, peer_addr: &str) -> Result<usize, String> {
+        if *self.scores.lock().unwrap().get(peer_addr).unwrap_or(&0) >= BAN_THRESHOLD {
+            return Err(format!("peer {peer_addr} is banned"));
+        }
+        let mut stream = TcpStream::connect(peer_addr)
+            .map_err(|e| format!("connect {peer_addr} failed: {e}"))?;
+        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+
+        let local = self.local_hello();
+        write_frame(&mut stream, MsgType::Hello, &encode_hello(&local))?;
+        let (resp_type, resp_payload) = read_frame(&mut stream)?;
+        if resp_type != MsgType::Hello {
+            self.record_misbehavior(peer_addr, 2);
+            return Err("expected Hello response".to_string());
+        }
+        let remote = decode_hello(&resp_payload).map_err(|e| {
+            self.record_misbehavior(peer_addr, 2);
+            e.to_string()
+        })?;
+        if remote.protocol_version != PROTOCOL_VERSION
+            || remote.chain_id != local.chain_id
+            || remote.genesis_hash != local.genesis_hash
+        {
+            self.record_misbehavior(peer_addr, BAN_THRESHOLD);
+            return Err("handshake mismatch".to_string());
+        }
+
+        write_frame(&mut stream, MsgType::GetPeers, &[])?;
+        let (mt, payload) = read_frame(&mut stream)?;
+        if mt != MsgType::Peers {
+            self.record_misbehavior(peer_addr, 2);
+            return Err("expected Peers response".to_string());
+        }
+        let list = decode_peers(&payload).map_err(|e| {
+            self.record_misbehavior(peer_addr, 2);
+            e.to_string()
+        })?;
+        let mut added = 0usize;
+        for addr in list {
+            if addr != peer_addr && self.add_peer_with_kind(&addr, PeerKind::Outbound) {
+                added += 1;
+            }
+        }
+        Ok(added)
+    }
+
     /// Connect to `peer_addr`, verify `Hello` handshake, and sync missing blocks via `GetBlocks`.
     pub fn sync_from_peer(
         &self,
@@ -206,11 +412,13 @@ impl P2pNode {
         rx: &mut RandomXLight,
         mldsa: Option<&MlDsa65>,
     ) -> Result<usize, String> {
-        if *self.scores.lock().unwrap().get(peer_addr).unwrap_or(&0) >= BAN_THRESHOLD {
-            return Err(format!("peer {peer_addr} is banned"));
+        if !self.can_dial(peer_addr, now_utc) {
+            return Err(format!("peer {peer_addr} is banned or backing off"));
         }
-        let mut stream = TcpStream::connect(peer_addr)
-            .map_err(|e| format!("connect {peer_addr} failed: {e}"))?;
+        let mut stream = TcpStream::connect(peer_addr).map_err(|e| {
+            self.record_dial_failure(peer_addr, now_utc);
+            format!("connect {peer_addr} failed: {e}")
+        })?;
         let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
 
@@ -236,7 +444,8 @@ impl P2pNode {
             ));
         }
 
-        self.add_peer(peer_addr);
+        self.record_dial_success(peer_addr);
+        self.add_peer_with_kind(peer_addr, PeerKind::Outbound);
         if remote.height <= local.height {
             return Ok(0);
         }
@@ -336,14 +545,7 @@ fn handle_connection(node: P2pNode, mut stream: TcpStream) -> Result<(), String>
             }
             MsgType::GetPeers => {
                 let peers: Vec<String> = node.peers.lock().unwrap().iter().cloned().collect();
-                let mut buf = Vec::new();
-                buf.extend_from_slice(&(peers.len() as u32).to_le_bytes());
-                for p in peers {
-                    let b = p.as_bytes();
-                    buf.extend_from_slice(&(b.len() as u32).to_le_bytes());
-                    buf.extend_from_slice(b);
-                }
-                write_frame(&mut stream, MsgType::Peers, &buf)?;
+                write_frame(&mut stream, MsgType::Peers, &encode_peers(&peers))?;
             }
             MsgType::Tx => {
                 if let Ok(tx) = decode_tx_v1(&body) {
@@ -353,5 +555,76 @@ fn handle_connection(node: P2pNode, mut stream: TcpStream) -> Result<(), String>
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constants::TESTNET_HALVING_INTERVAL;
+
+    fn dummy_node() -> P2pNode {
+        let dir = std::env::temp_dir().join(format!(
+            "chronocoin_p2p_unit_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = BlockStore::open(&dir).unwrap();
+        let chain = ChainState::testnet(TESTNET_HALVING_INTERVAL, 2);
+        P2pNode::new(chain, store)
+    }
+
+    #[test]
+    fn subnet_key_buckets_ipv4_16_and_ipv6_32() {
+        assert_eq!(subnet_key("203.0.113.10:9001"), "203.0");
+        assert_eq!(subnet_key("203.0.250.99:9002"), "203.0");
+        assert_eq!(subnet_key("198.51.100.1:9000"), "198.51");
+        assert_eq!(subnet_key("[2001:db8:abcd::1]:9000"), "2001:db8");
+    }
+
+    #[test]
+    fn peers_codec_roundtrip_and_strict_bounds() {
+        let list = vec!["198.51.100.1:9000".to_string(), "203.0.113.2:9001".to_string()];
+        let enc = encode_peers(&list);
+        assert_eq!(decode_peers(&enc).unwrap(), list);
+
+        let mut trailing = enc.clone();
+        trailing.push(0x00);
+        assert_eq!(decode_peers(&trailing), Err(WireError::TrailingBytes("peers")));
+
+        let too_many = ((MAX_GOSSIP_PEERS as u32) + 1).to_le_bytes();
+        assert!(matches!(
+            decode_peers(&too_many),
+            Err(WireError::LengthExceeded { field: "peers_count", .. })
+        ));
+    }
+
+    #[test]
+    fn enforces_subnet_cap_directional_cap_and_backoff() {
+        let node = dummy_node();
+        // /16 subnet cap = 4
+        for i in 1..=4 {
+            assert!(node.add_peer_with_kind(&format!("198.51.100.{i}:9000"), PeerKind::Outbound));
+        }
+        assert!(!node.add_peer_with_kind("198.51.100.5:9000", PeerKind::Outbound));
+
+        // Different /16 subnet fills remaining outbound cap (8 total)
+        for i in 1..=4 {
+            assert!(node.add_peer_with_kind(&format!("203.0.113.{i}:9000"), PeerKind::Outbound));
+        }
+        assert!(!node.add_peer_with_kind("192.0.2.1:9000", PeerKind::Outbound));
+
+        // Exponential backoff doubles and caps at BACKOFF_MAX_SECS, resets on success
+        let d1 = node.record_dial_failure("192.0.2.9:9000", 1_000);
+        let d2 = node.record_dial_failure("192.0.2.9:9000", 1_000);
+        assert_eq!(d1, BACKOFF_BASE_SECS);
+        assert_eq!(d2, BACKOFF_BASE_SECS * 2);
+        assert!(!node.can_dial("192.0.2.9:9000", 1_001));
+        assert!(node.can_dial("192.0.2.9:9000", 1_000 + d2));
+
+        node.record_dial_success("192.0.2.9:9000");
+        assert!(node.can_dial("192.0.2.9:9000", 1_000));
     }
 }
