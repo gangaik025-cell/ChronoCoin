@@ -7,6 +7,7 @@
 //! atomic block storage, and `CC01` binary TCP P2P networking.
 
 pub mod chain;
+pub mod compact;
 pub mod consensus;
 pub mod constants;
 pub mod crypto;
