@@ -1,4 +1,4 @@
-//! Full binary-native chain state, block validator, mempool, and fork-choice reorg engine.
+//! Full binary-native chain state, block validator, mempool, undo log, and fork-choice reorg engine.
 //!
 //! Uses `CC01` canonical binary encoding (`wire.rs`) for `tx_id`, `block_hash`,
 //! `signing_bytes`, and PoW headers—completely eliminating JSON parser ambiguity.
@@ -69,6 +69,15 @@ impl From<ConsensusError> for ChainError {
 pub struct BlockV1 {
     pub header: BlockHeaderV1,
     pub txs: Vec<TxV1>,
+}
+
+/// Per-block reverse state delta enabling O(delta) tip rollback without replaying from genesis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockUndo {
+    pub prev_balances: Vec<(String, Option<u64>)>,
+    pub prev_nonces: Vec<(String, Option<u64>)>,
+    pub prev_total_issued: u64,
+    pub prev_total_work: u128,
 }
 
 /// Canonical binary signing bytes: `encode_tx_v1` with empty `signature`.
@@ -162,6 +171,7 @@ pub struct ChainState {
     pub total_issued: u64,
     pub total_work: u128,
     pub mempool: Mempool,
+    pub undo_log: Vec<BlockUndo>,
 }
 
 impl ChainState {
@@ -184,6 +194,7 @@ impl ChainState {
             total_issued: 0,
             total_work: 0,
             mempool: Mempool::default(),
+            undo_log: Vec::new(),
         };
         let genesis = s.make_genesis_block();
         s.total_work = block_work(&genesis.header.target);
@@ -401,10 +412,21 @@ impl ChainState {
 
         let mut staged_balances = self.balances.clone();
         let mut staged_nonces = self.nonces.clone();
+        let mut touched_bal_keys: Vec<String> = Vec::with_capacity(1 + block.txs.len() * 2);
+        let mut touched_nonce_keys: Vec<String> = Vec::with_capacity(block.txs.len());
         let mut total_fees: u64 = 0;
 
         for tx in &block.txs[1..] {
             self.verify_tx_against(tx, &staged_balances, &staged_nonces, mldsa)?;
+            if !touched_bal_keys.contains(&tx.sender) {
+                touched_bal_keys.push(tx.sender.clone());
+            }
+            if !touched_bal_keys.contains(&tx.recipient) {
+                touched_bal_keys.push(tx.recipient.clone());
+            }
+            if !touched_nonce_keys.contains(&tx.sender) {
+                touched_nonce_keys.push(tx.sender.clone());
+            }
             let need = tx.amount.saturating_add(tx.fee);
             *staged_balances.entry(tx.sender.clone()).or_insert(0) -= need;
             *staged_balances.entry(tx.recipient.clone()).or_insert(0) += tx.amount;
@@ -420,7 +442,29 @@ impl ChainState {
             coinbase.amount,
         )?;
         let subsidy = block_subsidy(expected_height, self.halving_interval, self.total_issued);
+        if !touched_bal_keys.contains(&coinbase.recipient) {
+            touched_bal_keys.push(coinbase.recipient.clone());
+        }
         *staged_balances.entry(coinbase.recipient.clone()).or_insert(0) += coinbase.amount;
+
+        let undo = BlockUndo {
+            prev_balances: touched_bal_keys
+                .into_iter()
+                .map(|k| {
+                    let v = self.balances.get(&k).copied();
+                    (k, v)
+                })
+                .collect(),
+            prev_nonces: touched_nonce_keys
+                .into_iter()
+                .map(|k| {
+                    let v = self.nonces.get(&k).copied();
+                    (k, v)
+                })
+                .collect(),
+            prev_total_issued: self.total_issued,
+            prev_total_work: self.total_work,
+        };
 
         let new_hash = sha256d(&header_bytes);
         self.balances = staged_balances;
@@ -428,8 +472,42 @@ impl ChainState {
         self.total_issued = self.total_issued.saturating_add(subsidy);
         self.total_work = self.total_work.saturating_add(block_work(&expected_target));
         self.blocks.push(block);
+        self.undo_log.push(undo);
         self.prune_mempool(mldsa);
         Ok(new_hash)
+    }
+
+    /// Roll back the tip block in O(delta) using its recorded `BlockUndo`.
+    /// Returns `None` if at genesis.
+    pub fn disconnect_tip(&mut self) -> Option<BlockV1> {
+        if self.blocks.len() <= 1 {
+            return None;
+        }
+        let undo = self.undo_log.pop()?;
+        let removed = self.blocks.pop()?;
+        for (k, prev) in undo.prev_balances {
+            match prev {
+                Some(v) => {
+                    self.balances.insert(k, v);
+                }
+                None => {
+                    self.balances.remove(&k);
+                }
+            }
+        }
+        for (k, prev) in undo.prev_nonces {
+            match prev {
+                Some(v) => {
+                    self.nonces.insert(k, v);
+                }
+                None => {
+                    self.nonces.remove(&k);
+                }
+            }
+        }
+        self.total_issued = undo.prev_total_issued;
+        self.total_work = undo.prev_total_work;
+        Some(removed)
     }
 
     pub fn prune_mempool(&mut self, mldsa: Option<&MlDsa65>) {

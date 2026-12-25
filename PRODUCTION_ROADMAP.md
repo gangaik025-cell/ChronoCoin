@@ -22,7 +22,7 @@
 
 ## Phase 3 — Storage, Fee Market & Wallet Hardening *(In Progress)*
 - [x] Implement pure-stdlib atomic binary block log (`blocks.bin`) with `sha256d` checksums, torn crash-tail truncation, `fsync`, and atomic `rename` on reorg (`chronocoin-rs/src/storage.rs`).
-- [ ] Upgrade to an indexed state database (e.g., RocksDB / LMDB) with fast O(1) account lookups and reorg rollback.
+- [ ] Upgrade to an indexed state database (e.g., RocksDB / LMDB) with fast O(1) persistent account lookups *(in-memory O(delta) `BlockUndo` log + `disconnect_tip()` rollback added in `chronocoin-rs/src/chain.rs`)*.
 - [x] Implement mempool eviction, minimum relay fee rate, per-sender cap, and PQC-aware byte weight accounting (`chronocoin-rs/src/mempool.rs`).
 - [x] Add deterministic HD seed-phrase derivation (`chronocoin-rs/src/wallet.rs`: RFC 2104 HMAC-SHA256, PBKDF2 2,048-round stretching, full `v1` `secp256k1` keys + `v2` ML-DSA-65 `ξ` seed material) *(BIP-39 wordlist, seeded `ML-DSA-65 KeyGen_internal(ξ)`, and reproducible signed release builds still pending)*.
 
