@@ -1561,6 +1561,58 @@ class TestLocalChain(unittest.TestCase):
         with self.assertRaises(ValueError):
             decode_frame_v1(fb + b"\x00")
 
+    def test_negative_and_crypto_vectors_parity(self):
+        import json
+        import os
+        from localchain.crypto import (
+            SIG_VERSION_ECDSA_SECP256K1,
+            SIG_VERSION_ML_DSA_65,
+            randomx_pow_hash,
+            verify_signature,
+        )
+        from localchain.wire import decode_frame_v1, decode_header_v1, decode_tx_v1
+
+        vec_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "vectors",
+            "negative_and_crypto_vectors.json",
+        )
+        with open(vec_path, "r", encoding="utf-8") as f:
+            v = json.load(f)
+
+        for name, hx in v["bad_frames"].items():
+            with self.assertRaises(ValueError, msg=f"bad_frames.{name}"):
+                decode_frame_v1(bytes.fromhex(hx))
+        for name, hx in v["bad_headers"].items():
+            with self.assertRaises(ValueError, msg=f"bad_headers.{name}"):
+                decode_header_v1(bytes.fromhex(hx))
+        for name, hx in v["bad_txs"].items():
+            with self.assertRaises(ValueError, msg=f"bad_txs.{name}"):
+                decode_tx_v1(bytes.fromhex(hx))
+
+        rxv = v["randomx_epoch_vectors"]
+        hdr = bytes.fromhex(rxv["header_hex"])
+        self.assertEqual(
+            randomx_pow_hash(hdr, rxv["epoch0_seed_ascii"].encode("ascii")).hex(),
+            rxv["epoch0_hash_hex"],
+        )
+        self.assertEqual(
+            randomx_pow_hash(hdr, rxv["epoch1_seed_ascii"].encode("ascii")).hex(),
+            rxv["epoch1_hash_hex"],
+        )
+
+        ec = v["ecdsa_vectors"]
+        msg = ec["message_utf8"].encode("utf-8")
+        tampered = ec["tampered_message_utf8"].encode("utf-8")
+        self.assertTrue(verify_signature(SIG_VERSION_ECDSA_SECP256K1, ec["public_key_spki_hex"], msg, ec["valid_low_s_der_hex"])[0])
+        self.assertFalse(verify_signature(SIG_VERSION_ECDSA_SECP256K1, ec["public_key_spki_hex"], msg, ec["invalid_high_s_der_hex"])[0])
+        self.assertFalse(verify_signature(SIG_VERSION_ECDSA_SECP256K1, ec["public_key_spki_hex"], tampered, ec["valid_low_s_der_hex"])[0])
+
+        pq = v["mldsa65_vectors"]
+        self.assertTrue(verify_signature(SIG_VERSION_ML_DSA_65, pq["public_key_hex"], msg, pq["valid_signature_hex"])[0])
+        self.assertFalse(verify_signature(SIG_VERSION_ML_DSA_65, pq["public_key_hex"], msg, pq["flipped_bit_signature_hex"])[0])
+        self.assertFalse(verify_signature(SIG_VERSION_ML_DSA_65, pq["public_key_hex"], tampered, pq["valid_signature_hex"])[0])
+
 
 if __name__ == "__main__":
     unittest.main()

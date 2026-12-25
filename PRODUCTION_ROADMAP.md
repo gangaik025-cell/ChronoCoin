@@ -1,13 +1,13 @@
 # ChronoCoin Production Currency Roadmap
 
-> **Honest Baseline (2026-12-26):** ChronoCoin currently has (1) a working **v0.3 private-LAN testnet prototype** (Python + native `librandomx` + native `liboqs`, passed 3-machine LAN convergence on 2026-12-22) and (2) an early **Rust node core (`chronocoin-rs/`)** with `14/14` passing tests (`CC01` binary codec, consensus rules, pure-Rust `secp256k1` low-S, native `liboqs`/`librandomx` FFI, binary-native `ChainState` with reorgs, atomic `BlockStore`, CLI, and loopback binary TCP P2P).  
+> **Honest Baseline (2026-12-26):** ChronoCoin currently has (1) a working **v0.3 private-LAN testnet prototype** (Python + native `librandomx` + native `liboqs`, passed 3-machine LAN convergence on 2026-12-22) and (2) an early **Rust node core (`chronocoin-rs/`)** with `CC01` binary codec, consensus rules, pure-Rust `secp256k1` low-S, native `liboqs`/`librandomx` FFI, binary-native `ChainState` with reorgs, atomic `BlockStore`, bounded PQC-aware mempool, CLI, and loopback binary TCP P2P.  
 > **It is NOT ready for real money or the public internet.** Nothing below may be marked complete without verifiable artifacts, code, or independent external review.
 
 ## Phase 1 — Formal Consensus Specification *(In Progress)*
 - [x] Draft code-verified `SPEC.md` from `localchain/chain.py`, `localchain/crypto.py`, and `localchain/node.py`.
 - [x] Implement canonical little-endian `CC01` binary wire format (`localchain/wire.py` and `chronocoin-rs/src/wire.rs`).
 - [x] Publish initial cross-language test vectors (`vectors/protocol_v1_vectors.json`) verified byte-for-byte in Python and Rust.
-- [ ] Expand test vectors to cover invalid blocks, invalid txs, RandomX epoch switches, ECDSA low-S, and ML-DSA-65.
+- [x] Expand test vectors to cover malformed frames/headers/txs, RandomX epoch switches, ECDSA low-S vs high-S, ML-DSA-65 tamper cases, and mempool fee-rate boundaries (`vectors/negative_and_crypto_vectors.json`).
 - [ ] Finalize mainnet governance policy decision (recommended: fixed consensus parameters rather than coin-weighted on-chain voting).
 
 ## Phase 2 — Production Node Core & Binary P2P Network *(In Progress)*
@@ -21,7 +21,7 @@
 ## Phase 3 — Storage, Fee Market & Wallet Hardening *(In Progress)*
 - [x] Implement pure-stdlib atomic binary block log (`blocks.bin`) with `sha256d` checksums, torn crash-tail truncation, `fsync`, and atomic `rename` on reorg (`chronocoin-rs/src/storage.rs`).
 - [ ] Upgrade to an indexed state database (e.g., RocksDB / LMDB) with fast O(1) account lookups and reorg rollback.
-- [ ] Implement mempool eviction, minimum relay fee, dust/weight limits accounting for `3,309`B ML-DSA-65 signatures, and anti-spam protections.
+- [x] Implement mempool eviction, minimum relay fee rate, per-sender cap, and PQC-aware byte weight accounting (`chronocoin-rs/src/mempool.rs`).
 - [ ] Build deterministic seed-phrase recovery (HD derivation for `v1` and `v2`) and reproducible, signed release builds.
 
 ## Phase 4 — Long-Running Public Adversarial Testnet *(Not Started)*
