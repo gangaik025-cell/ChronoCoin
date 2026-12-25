@@ -17,7 +17,7 @@
 - [x] Add peer address gossip (`GetPeers`/`Peers`), inbound/outbound connection caps (`24`/`8`), `/16` IPv4 (`/32` IPv6) subnet bucketing (basic eclipse/Sybil resistance), and exponential reconnect backoff in `chronocoin-rs/src/p2p.rs` *(DNS seeds still pending)*.
 - [ ] Add DNS seeds for initial public peer bootstrapping.
 - [x] Implement header-first Initial Block Download (IBD) and bounded FIFO orphan block pool (`GetHeaders`/`Headers`, `validate_header_chain()`, `OrphanPool`).
-- [x] Add compact block relay codec & mempool reconstruction using 6-byte short tx IDs (`CompactBlock` / `short_tx_id` / `reconstruct_block_from_mempool` in `chronocoin-rs/src/compact.rs`).
+- [x] Add compact block relay codec, mempool reconstruction, and TCP message wiring (`GetCompactBlock`/`CompactBlock`, `GetBlockTxns`/`BlockTxns` in `chronocoin-rs/src/compact.rs` and `chronocoin-rs/src/p2p.rs`).
 - [ ] Cross-platform release builds (Linux x86_64, macOS arm64, Windows x86_64) verified on separate machines.
 
 ## Phase 3 — Storage, Fee Market & Wallet Hardening *(In Progress)*

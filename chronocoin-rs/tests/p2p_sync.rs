@@ -238,3 +238,130 @@ fn header_first_ibd_and_orphan_pool_drain_work() {
     let _ = std::fs::remove_dir_all(&dir_b);
     let _ = std::fs::remove_dir_all(&dir_c);
 }
+
+#[test]
+fn compact_block_relay_reconstructs_and_fetches_missing_over_tcp() {
+    let mut rx = RandomXLight::load(DEFAULT_RANDOMX_SEED_KEY)
+        .expect("load ../localchain/native/librandomx.dylib");
+    let mldsa = MlDsa65::load().expect("load ../localchain/native/liboqs.dylib");
+    let now_utc = 1_700_000_200;
+
+    let (v2_pk1, v2_sk1) = mldsa.keypair().unwrap();
+    let v2_addr1 = encode_address(2, &v2_pk1);
+    let (v2_pk2, v2_sk2) = mldsa.keypair().unwrap();
+    let v2_addr2 = encode_address(2, &v2_pk2);
+    let rec1 = encode_address(1, &[0x55; 56]);
+    let rec2 = encode_address(1, &[0x66; 56]);
+
+    // Node A mines b1 (funds v2_addr1), b2 (funds v2_addr2), and b3 with 2 ML-DSA-65 transfers.
+    let dir_a = temp_dir("cb_a");
+    let store_a = BlockStore::open(&dir_a).unwrap();
+    let chain_a = load_or_init_chain(
+        &store_a,
+        ChainState::testnet(TESTNET_HALVING_INTERVAL, 2),
+        now_utc,
+        &mut rx,
+        Some(&mldsa),
+    )
+    .unwrap();
+    let node_a = P2pNode::new(chain_a, store_a);
+    let (b1, b2, tx1, tx2) = {
+        let mut c = node_a.chain.lock().unwrap();
+        let b1 = c.mine_next_block(&v2_addr1, vec![], 1_700_000_005, &mut rx).unwrap();
+        c.add_block(b1.clone(), now_utc, &mut rx, Some(&mldsa)).unwrap();
+        node_a.store.append_block(&b1).unwrap();
+
+        let b2 = c.mine_next_block(&v2_addr2, vec![], 1_700_000_010, &mut rx).unwrap();
+        c.add_block(b2.clone(), now_utc, &mut rx, Some(&mldsa)).unwrap();
+        node_a.store.append_block(&b2).unwrap();
+
+        let mut tx1 = TxV1 {
+            chain_id: TESTNET_CHAIN_ID.to_string(),
+            tx_type: TxType::Transfer,
+            sig_version: 2,
+            sender: v2_addr1.clone(),
+            recipient: rec1.clone(),
+            amount: 3 * COIN,
+            fee: 1_000,
+            nonce: 0,
+            public_key: v2_pk1,
+            signature: vec![],
+            payload_bytes: vec![],
+        };
+        tx1.signature = mldsa.sign(&tx_signing_bytes(&tx1).unwrap(), &v2_sk1).unwrap();
+
+        let mut tx2 = TxV1 {
+            chain_id: TESTNET_CHAIN_ID.to_string(),
+            tx_type: TxType::Transfer,
+            sig_version: 2,
+            sender: v2_addr2.clone(),
+            recipient: rec2.clone(),
+            amount: 4 * COIN,
+            fee: 1_000,
+            nonce: 0,
+            public_key: v2_pk2,
+            signature: vec![],
+            payload_bytes: vec![],
+        };
+        tx2.signature = mldsa.sign(&tx_signing_bytes(&tx2).unwrap(), &v2_sk2).unwrap();
+
+        let b3 = c
+            .mine_next_block(&v2_addr1, vec![tx1.clone(), tx2.clone()], 1_700_000_015, &mut rx)
+            .unwrap();
+        c.add_block(b3.clone(), now_utc, &mut rx, Some(&mldsa)).unwrap();
+        node_a.store.append_block(&b3).unwrap();
+        (b1, b2, tx1, tx2)
+    };
+    let addr_a = node_a.spawn_server("127.0.0.1:0").expect("start node A");
+
+    // Node B has only tx1 in mempool -> fetches only 1 missing tx over TCP.
+    let dir_b = temp_dir("cb_b");
+    let store_b = BlockStore::open(&dir_b).unwrap();
+    let chain_b = load_or_init_chain(
+        &store_b,
+        ChainState::testnet(TESTNET_HALVING_INTERVAL, 2),
+        now_utc,
+        &mut rx,
+        Some(&mldsa),
+    )
+    .unwrap();
+    let node_b = P2pNode::new(chain_b, store_b);
+    assert_eq!(node_b.submit_block(b1.clone(), now_utc, &mut rx, Some(&mldsa)).unwrap(), 1);
+    assert_eq!(node_b.submit_block(b2.clone(), now_utc, &mut rx, Some(&mldsa)).unwrap(), 1);
+    node_b.chain.lock().unwrap().submit_tx(tx1.clone(), Some(&mldsa)).unwrap();
+    let (conn_b, fetched_b) = node_b
+        .fetch_compact_block(&addr_a, 3, now_utc, &mut rx, Some(&mldsa))
+        .expect("node B compact block relay");
+    assert_eq!((conn_b, fetched_b), (1, 1));
+
+    // Node C has both tx1 and tx2 in mempool -> fetches 0 missing txns over TCP.
+    let dir_c = temp_dir("cb_c");
+    let store_c = BlockStore::open(&dir_c).unwrap();
+    let chain_c = load_or_init_chain(
+        &store_c,
+        ChainState::testnet(TESTNET_HALVING_INTERVAL, 2),
+        now_utc,
+        &mut rx,
+        Some(&mldsa),
+    )
+    .unwrap();
+    let node_c = P2pNode::new(chain_c, store_c);
+    assert_eq!(node_c.submit_block(b1, now_utc, &mut rx, Some(&mldsa)).unwrap(), 1);
+    assert_eq!(node_c.submit_block(b2, now_utc, &mut rx, Some(&mldsa)).unwrap(), 1);
+    node_c.chain.lock().unwrap().submit_tx(tx1, Some(&mldsa)).unwrap();
+    node_c.chain.lock().unwrap().submit_tx(tx2, Some(&mldsa)).unwrap();
+    let (conn_c, fetched_c) = node_c
+        .fetch_compact_block(&addr_a, 3, now_utc, &mut rx, Some(&mldsa))
+        .expect("node C compact block relay");
+    assert_eq!((conn_c, fetched_c), (1, 0));
+
+    let tip_a = node_a.chain.lock().unwrap().tip_hash();
+    assert_eq!(node_b.chain.lock().unwrap().tip_hash(), tip_a);
+    assert_eq!(node_c.chain.lock().unwrap().tip_hash(), tip_a);
+    assert_eq!(node_b.chain.lock().unwrap().balances.get(&rec1).copied(), Some(3 * COIN));
+    assert_eq!(node_c.chain.lock().unwrap().balances.get(&rec2).copied(), Some(4 * COIN));
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+    let _ = std::fs::remove_dir_all(&dir_c);
+}

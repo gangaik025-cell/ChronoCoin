@@ -3,6 +3,7 @@
 //! Features:
 //! - Strict `Hello` handshake (`protocol_version`, `chain_id`, `genesis_hash`)
 //! - Header-first IBD (`GetHeaders`/`Headers`), `GetBlocks`/`Block` sync, orphan pool
+//! - Compact block relay (`GetCompactBlock`/`CompactBlock`, `GetBlockTxns`/`BlockTxns`)
 //! - `Tx` relay, `Ping`/`Pong`, `GetPeers`/`Peers` gossip
 //! - `MAX_FRAME_BYTES` cap, short socket timeouts, inbound/outbound caps (`24`/`8`),
 //!   `/16` IPv4 (`/32` IPv6) subnet bucketing, exponential reconnect backoff, and ban scoring.
@@ -15,11 +16,15 @@ use std::thread;
 use std::time::Duration;
 
 use crate::chain::{block_hash, BlockV1, ChainState, OrphanPool};
+use crate::compact::{
+    build_compact_block, decode_compact_block, encode_compact_block,
+    reconstruct_block_from_mempool, short_tx_id,
+};
 use crate::native::{MlDsa65, RandomXLight};
 use crate::storage::{decode_block_v1, encode_block_v1, BlockStore};
 use crate::wire::{
     decode_header_v1, decode_tx_v1, encode_frame_v1, encode_header_v1, encode_tx_v1,
-    BlockHeaderV1, WireError, MAX_FRAME_BYTES, WIRE_MAGIC,
+    BlockHeaderV1, TxV1, WireError, MAX_BLOCK_TXS, MAX_FRAME_BYTES, WIRE_MAGIC,
 };
 
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -174,6 +179,107 @@ pub fn decode_headers(buf: &[u8]) -> Result<Vec<BlockHeaderV1>, WireError> {
     Ok(out)
 }
 
+pub fn encode_get_block_txns(height: u64, indices: &[u16]) -> Result<Vec<u8>, WireError> {
+    if indices.len() > MAX_BLOCK_TXS {
+        return Err(WireError::LengthExceeded {
+            field: "block_txn_indices",
+            len: indices.len(),
+            max: MAX_BLOCK_TXS,
+        });
+    }
+    let mut out = Vec::with_capacity(12 + indices.len() * 2);
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&(indices.len() as u32).to_le_bytes());
+    for idx in indices {
+        out.extend_from_slice(&idx.to_le_bytes());
+    }
+    Ok(out)
+}
+
+pub fn decode_get_block_txns(buf: &[u8]) -> Result<(u64, Vec<u16>), WireError> {
+    if buf.len() < 12 {
+        return Err(WireError::Truncated("get_block_txns header"));
+    }
+    let height = u64::from_le_bytes(buf[0..8].try_into().unwrap());
+    let count = u32::from_le_bytes(buf[8..12].try_into().unwrap()) as usize;
+    if count > MAX_BLOCK_TXS {
+        return Err(WireError::LengthExceeded {
+            field: "block_txn_indices",
+            len: count,
+            max: MAX_BLOCK_TXS,
+        });
+    }
+    let needed = 12usize
+        .checked_add(count.saturating_mul(2))
+        .ok_or(WireError::Truncated("get_block_txns indices"))?;
+    if buf.len() != needed {
+        return if buf.len() < needed {
+            Err(WireError::Truncated("get_block_txns indices"))
+        } else {
+            Err(WireError::TrailingBytes("get_block_txns"))
+        };
+    }
+    let mut indices = Vec::with_capacity(count);
+    let mut off = 12usize;
+    for _ in 0..count {
+        indices.push(u16::from_le_bytes(buf[off..off + 2].try_into().unwrap()));
+        off += 2;
+    }
+    Ok((height, indices))
+}
+
+pub fn encode_block_txns(txs: &[TxV1]) -> Result<Vec<u8>, WireError> {
+    if txs.len() > MAX_BLOCK_TXS {
+        return Err(WireError::LengthExceeded {
+            field: "block_txns",
+            len: txs.len(),
+            max: MAX_BLOCK_TXS,
+        });
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&(txs.len() as u32).to_le_bytes());
+    for tx in txs {
+        let tb = encode_tx_v1(tx)?;
+        out.extend_from_slice(&(tb.len() as u32).to_le_bytes());
+        out.extend_from_slice(&tb);
+    }
+    Ok(out)
+}
+
+pub fn decode_block_txns(buf: &[u8]) -> Result<Vec<TxV1>, WireError> {
+    if buf.len() < 4 {
+        return Err(WireError::Truncated("block_txns count"));
+    }
+    let count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
+    if count > MAX_BLOCK_TXS {
+        return Err(WireError::LengthExceeded {
+            field: "block_txns",
+            len: count,
+            max: MAX_BLOCK_TXS,
+        });
+    }
+    let mut off = 4usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let end = off.checked_add(4).ok_or(WireError::Truncated("block_tx len"))?;
+        if end > buf.len() {
+            return Err(WireError::Truncated("block_tx len"));
+        }
+        let len = u32::from_le_bytes(buf[off..end].try_into().unwrap()) as usize;
+        off = end;
+        let t_end = off.checked_add(len).ok_or(WireError::Truncated("block_tx bytes"))?;
+        if t_end > buf.len() {
+            return Err(WireError::Truncated("block_tx bytes"));
+        }
+        out.push(decode_tx_v1(&buf[off..t_end])?);
+        off = t_end;
+    }
+    if off != buf.len() {
+        return Err(WireError::TrailingBytes("block_txns"));
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum MsgType {
@@ -187,6 +293,10 @@ pub enum MsgType {
     Peers = 0x08,
     GetHeaders = 0x09,
     Headers = 0x0a,
+    GetCompactBlock = 0x0b,
+    CompactBlock = 0x0c,
+    GetBlockTxns = 0x0d,
+    BlockTxns = 0x0e,
 }
 
 impl MsgType {
@@ -202,6 +312,10 @@ impl MsgType {
             0x08 => Some(Self::Peers),
             0x09 => Some(Self::GetHeaders),
             0x0a => Some(Self::Headers),
+            0x0b => Some(Self::GetCompactBlock),
+            0x0c => Some(Self::CompactBlock),
+            0x0d => Some(Self::GetBlockTxns),
+            0x0e => Some(Self::BlockTxns),
             _ => None,
         }
     }
@@ -442,7 +556,8 @@ impl P2pNode {
         }
     }
 
-    /// Spawn a background TCP listener serving `Hello`, `Ping`, `GetHeaders`, `GetBlocks`, `GetPeers`, and `Tx`.
+    /// Spawn a background TCP listener serving `Hello`, `Ping`, `GetHeaders`, `GetBlocks`,
+    /// `GetCompactBlock`, `GetBlockTxns`, `GetPeers`, and `Tx`.
     pub fn spawn_server(&self, bind_addr: &str) -> Result<String, String> {
         let listener = TcpListener::bind(bind_addr).map_err(|e| format!("bind failed: {e}"))?;
         let local_addr = listener
@@ -666,6 +781,125 @@ impl P2pNode {
         Ok(synced)
     }
 
+    /// Fetch a single block via compact relay (`GetCompactBlock`/`CompactBlock`),
+    /// reconstructing transactions from the local mempool and only fetching missing
+    /// indices via `GetBlockTxns`/`BlockTxns`.
+    /// Returns `(connected_blocks, fetched_missing_txns)`.
+    pub fn fetch_compact_block(
+        &self,
+        peer_addr: &str,
+        height: u64,
+        now_utc: u64,
+        rx: &mut RandomXLight,
+        mldsa: Option<&MlDsa65>,
+    ) -> Result<(usize, usize), String> {
+        if !self.can_dial(peer_addr, now_utc) {
+            return Err(format!("peer {peer_addr} is banned or backing off"));
+        }
+        let mut stream = TcpStream::connect(peer_addr).map_err(|e| {
+            self.record_dial_failure(peer_addr, now_utc);
+            format!("connect {peer_addr} failed: {e}")
+        })?;
+        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+
+        let local = self.local_hello();
+        write_frame(&mut stream, MsgType::Hello, &encode_hello(&local))?;
+        let (resp_type, resp_payload) = read_frame(&mut stream)?;
+        if resp_type != MsgType::Hello {
+            self.record_misbehavior(peer_addr, 2);
+            return Err("expected Hello response".to_string());
+        }
+        let remote = decode_hello(&resp_payload).map_err(|e| {
+            self.record_misbehavior(peer_addr, 2);
+            e.to_string()
+        })?;
+        if remote.protocol_version != PROTOCOL_VERSION
+            || remote.chain_id != local.chain_id
+            || remote.genesis_hash != local.genesis_hash
+        {
+            self.record_misbehavior(peer_addr, BAN_THRESHOLD);
+            return Err("handshake mismatch".to_string());
+        }
+
+        self.record_dial_success(peer_addr);
+        self.add_peer_with_kind(peer_addr, PeerKind::Outbound);
+
+        write_frame(&mut stream, MsgType::GetCompactBlock, &height.to_le_bytes())?;
+        let (mt, payload) = read_frame(&mut stream)?;
+        if mt != MsgType::CompactBlock {
+            self.record_misbehavior(peer_addr, 2);
+            return Err("expected CompactBlock response".to_string());
+        }
+        let cb = decode_compact_block(&payload).map_err(|e| {
+            self.record_misbehavior(peer_addr, 2);
+            e.to_string()
+        })?;
+
+        let (rebuilt_opt, missing) = {
+            let c = self.chain.lock().unwrap();
+            reconstruct_block_from_mempool(&cb, &c.mempool).map_err(|e| e.to_string())?
+        };
+
+        let (block, fetched_count) = if let Some(full) = rebuilt_opt {
+            (full, 0usize)
+        } else {
+            let req = encode_get_block_txns(height, &missing).map_err(|e| e.to_string())?;
+            write_frame(&mut stream, MsgType::GetBlockTxns, &req)?;
+            let (t_mt, t_payload) = read_frame(&mut stream)?;
+            if t_mt != MsgType::BlockTxns {
+                self.record_misbehavior(peer_addr, 2);
+                return Err("expected BlockTxns response".to_string());
+            }
+            let fetched = decode_block_txns(&t_payload).map_err(|e| {
+                self.record_misbehavior(peer_addr, 2);
+                e.to_string()
+            })?;
+            if fetched.len() != missing.len() {
+                self.record_misbehavior(peer_addr, 2);
+                return Err(format!(
+                    "BlockTxns count mismatch: expected {}, got {}",
+                    missing.len(),
+                    fetched.len()
+                ));
+            }
+            let mut full_txs: Vec<Option<TxV1>> = vec![None; 1 + cb.short_ids.len()];
+            full_txs[0] = Some(cb.coinbase.clone());
+            let bh = block_hash(&cb.header).map_err(|e| e.to_string())?;
+            let mut by_short = HashMap::new();
+            {
+                let c = self.chain.lock().unwrap();
+                for (tid, tx) in c.mempool.iter() {
+                    by_short
+                        .entry(short_tx_id(&bh, tid))
+                        .or_insert_with(|| tx.clone());
+                }
+            }
+            for (idx, sid) in cb.short_ids.iter().enumerate() {
+                if let Some(tx) = by_short.get(sid) {
+                    full_txs[1 + idx] = Some(tx.clone());
+                }
+            }
+            for (idx, tx) in missing.iter().zip(fetched.into_iter()) {
+                full_txs[1 + *idx as usize] = Some(tx);
+            }
+            let txs: Vec<TxV1> = full_txs
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| "incomplete compact block after BlockTxns".to_string())?;
+            (
+                BlockV1 {
+                    header: cb.header,
+                    txs,
+                },
+                missing.len(),
+            )
+        };
+
+        let connected = self.submit_block(block, now_utc, rx, mldsa)?;
+        Ok((connected, fetched_count))
+    }
+
     /// Best-effort async broadcast of a transaction to known peers.
     pub fn broadcast_tx(&self, tx: &crate::wire::TxV1) {
         let Ok(payload) = encode_tx_v1(tx) else {
@@ -751,6 +985,39 @@ fn handle_connection(node: P2pNode, mut stream: TcpStream) -> Result<(), String>
                     let encoded = encode_block_v1(&block).map_err(|e| e.to_string())?;
                     write_frame(&mut stream, MsgType::Block, &encoded)?;
                 }
+            }
+            MsgType::GetCompactBlock => {
+                if body.len() != 8 {
+                    return Err("invalid GetCompactBlock length".to_string());
+                }
+                let h = u64::from_le_bytes(body[0..8].try_into().unwrap()) as usize;
+                let block = node.chain.lock().unwrap().blocks.get(h).cloned();
+                let Some(block) = block else {
+                    return Err(format!("unknown compact block height {h}"));
+                };
+                let cb = build_compact_block(&block).map_err(|e| e.to_string())?;
+                let encoded = encode_compact_block(&cb).map_err(|e| e.to_string())?;
+                write_frame(&mut stream, MsgType::CompactBlock, &encoded)?;
+            }
+            MsgType::GetBlockTxns => {
+                let (height, indices) = decode_get_block_txns(&body).map_err(|e| e.to_string())?;
+                let h = height as usize;
+                let txs: Vec<TxV1> = {
+                    let c = node.chain.lock().unwrap();
+                    let Some(block) = c.blocks.get(h) else {
+                        return Err(format!("unknown block height {h} for GetBlockTxns"));
+                    };
+                    let mut out = Vec::with_capacity(indices.len());
+                    for idx in indices {
+                        let Some(tx) = block.txs.get(1 + idx as usize) else {
+                            return Err(format!("invalid tx index {idx} at height {h}"));
+                        };
+                        out.push(tx.clone());
+                    }
+                    out
+                };
+                let encoded = encode_block_txns(&txs).map_err(|e| e.to_string())?;
+                write_frame(&mut stream, MsgType::BlockTxns, &encoded)?;
             }
             MsgType::GetPeers => {
                 let peers: Vec<String> = node.peers.lock().unwrap().iter().cloned().collect();
@@ -850,5 +1117,30 @@ mod tests {
 
         node.record_dial_success("192.0.2.9:9000");
         assert!(node.can_dial("192.0.2.9:9000", 1_000));
+    }
+
+    #[test]
+    fn block_txns_codec_roundtrip_and_strict_bounds() {
+        let req = encode_get_block_txns(42, &[0, 3, 9]).unwrap();
+        assert_eq!(decode_get_block_txns(&req).unwrap(), (42, vec![0, 3, 9]));
+
+        let mut bad = req.clone();
+        bad.push(0x00);
+        assert_eq!(
+            decode_get_block_txns(&bad),
+            Err(WireError::TrailingBytes("get_block_txns"))
+        );
+
+        let node = dummy_node();
+        let coinbase = node.chain.lock().unwrap().blocks[0].txs[0].clone();
+        let enc = encode_block_txns(&[coinbase.clone()]).unwrap();
+        assert_eq!(decode_block_txns(&enc).unwrap(), vec![coinbase]);
+
+        let mut bad_txns = enc;
+        bad_txns.push(0xff);
+        assert_eq!(
+            decode_block_txns(&bad_txns),
+            Err(WireError::TrailingBytes("block_txns"))
+        );
     }
 }
