@@ -1,0 +1,75 @@
+name: ChronoCoin CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust-macos-full:
+    name: Rust full suite + Python tests (macOS arm64)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Python test suite
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: chronocoin-rs
+
+      - name: Run full Rust test suite (uses committed arm64 .dylib libraries)
+        working-directory: chronocoin-rs
+        run: cargo test
+
+      - name: Build release binary
+        working-directory: chronocoin-rs
+        run: cargo build --release
+
+  rust-linux-portable:
+    name: Rust portable checks (Linux x86_64)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: chronocoin-rs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: chronocoin-rs
+
+      - name: Check compilation of all targets
+        run: cargo check --all-targets
+
+      - name: Run library unit tests
+        run: cargo test --lib
+
+      - name: Run cross-language protocol vector tests
+        run: cargo test --test protocol_vectors
+
+      - name: Run deterministic adversarial parser fuzz harness
+        run: cargo test --test fuzz_parsers
+
+      - name: Build release binary
+        run: cargo build --release
