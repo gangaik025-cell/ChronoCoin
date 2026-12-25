@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -37,6 +37,8 @@ pub const MAX_HEADERS_PER_MSG: usize = 2_000;
 pub const BAN_THRESHOLD: u32 = 5;
 pub const BACKOFF_BASE_SECS: u64 = 2;
 pub const BACKOFF_MAX_SECS: u64 = 300;
+/// Public DNS seeds for initial peer bootstrapping (populated once independent operators run seeds).
+pub const DEFAULT_DNS_SEEDS: &[&str] = &[];
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +69,33 @@ pub fn subnet_key(addr: &str) -> String {
     }
     let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr);
     host.trim_matches(['[', ']']).to_ascii_lowercase()
+}
+
+/// Resolve `host:port` DNS seed entries using the OS resolver, deduplicating results
+/// and discarding unspecified/multicast/malformed entries.
+pub fn resolve_dns_seeds(seeds: &[&str]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for seed in seeds {
+        let trimmed = seed.trim();
+        if trimmed.is_empty() || trimmed.len() > 128 {
+            continue;
+        }
+        let Ok(addrs) = trimmed.to_socket_addrs() else {
+            continue;
+        };
+        for sock in addrs {
+            let ip = sock.ip();
+            if ip.is_unspecified() || ip.is_multicast() {
+                continue;
+            }
+            let s = sock.to_string();
+            if seen.insert(s.clone()) {
+                out.push(s);
+            }
+        }
+    }
+    out
 }
 
 pub fn encode_peers(peers: &[String]) -> Vec<u8> {
@@ -427,6 +456,18 @@ impl P2pNode {
 
     pub fn add_peer(&self, addr: &str) -> bool {
         self.add_peer_with_kind(addr, PeerKind::Outbound)
+    }
+
+    /// Resolve DNS seeds and admit valid unique peers up to outbound and subnet caps.
+    pub fn bootstrap_from_dns_seeds(&self, seeds: &[&str]) -> usize {
+        let resolved = resolve_dns_seeds(seeds);
+        let mut added = 0usize;
+        for addr in resolved {
+            if self.add_peer_with_kind(&addr, PeerKind::Outbound) {
+                added += 1;
+            }
+        }
+        added
     }
 
     /// Admit a peer enforcing ban checks, global cap, directional cap, and `/16` subnet cap.
@@ -1142,5 +1183,28 @@ mod tests {
             decode_block_txns(&bad_txns),
             Err(WireError::TrailingBytes("block_txns"))
         );
+    }
+
+    #[test]
+    fn dns_seed_resolver_handles_numeric_and_invalid_entries() {
+        let resolved = resolve_dns_seeds(&[
+            "198.51.100.1:9000",
+            "198.51.100.1:9000", // duplicate collapsed
+            "[2001:db8::1]:9000",
+            "0.0.0.0:9000",       // unspecified dropped
+            "224.0.0.1:9000",     // multicast dropped
+            "",                   // empty dropped
+            "not-a-valid-seed",   // missing port dropped
+        ]);
+        assert_eq!(
+            resolved,
+            vec!["198.51.100.1:9000".to_string(), "[2001:db8::1]:9000".to_string()]
+        );
+
+        let node = dummy_node();
+        let added = node.bootstrap_from_dns_seeds(&["198.51.100.2:9000", "[2001:db8::2]:9000"]);
+        assert_eq!(added, 2);
+        assert!(node.peers.lock().unwrap().contains("198.51.100.2:9000"));
+        assert!(node.peers.lock().unwrap().contains("[2001:db8::2]:9000"));
     }
 }

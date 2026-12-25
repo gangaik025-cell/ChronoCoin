@@ -102,7 +102,8 @@ All non-coinbase transactions include `chain_id` inside `signing_bytes()`. Trans
 - **Defaults:** `min_fee = 100` base units, `target_block_time_sec = 5` seconds.
 - **Account Nonces:** Per-sender monotonic integer starting at `0`, incremented by `1` per confirmed tx (`ERR_BAD_NONCE`).
 - **Types:** `coinbase` (index `0` only), `transfer`, `propose`, `vote`.
-- **Governance (Test-Only):** `QUORUM_PCT = 20%`, `APPROVAL_PCT = 67%` using `start_height` balance snapshots; governable keys: `{"min_fee", "target_block_time_sec"}`. *Open mainnet decision: strongly evaluate disabling on-chain parameter voting on mainnet to reduce governance capture / plutocracy risk.*
+- **Governance (Test-Only):** `QUORUM_PCT = 20%`, `APPROVAL_PCT = 67%` using `start_height` balance snapshots; governable keys: `{"min_fee", "target_block_time_sec"}`.
+- **Mainnet Governance Decision (Finalized):** Coin-weighted on-chain parameter voting (`propose` / `vote`) is **disabled for planned mainnet (`localchain-mainnet-v1`)**. Consensus parameters are fixed in code and changed only through explicit, publicly reviewed versioned releases—eliminating governance-capture and plutocracy risk.
 
 ## 9. Prototype Networking (Testnet Only)
 

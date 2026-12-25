@@ -8,14 +8,14 @@
 - [x] Implement canonical little-endian `CC01` binary wire format (`localchain/wire.py` and `chronocoin-rs/src/wire.rs`).
 - [x] Publish initial cross-language test vectors (`vectors/protocol_v1_vectors.json`) verified byte-for-byte in Python and Rust.
 - [x] Expand test vectors to cover malformed frames/headers/txs, RandomX epoch switches, ECDSA low-S vs high-S, ML-DSA-65 tamper cases, and mempool fee-rate boundaries (`vectors/negative_and_crypto_vectors.json`).
-- [ ] Finalize mainnet governance policy decision (recommended: fixed consensus parameters rather than coin-weighted on-chain voting).
+- [x] Finalize mainnet governance policy decision: fixed consensus parameters in code (no coin-weighted on-chain voting on `localchain-mainnet-v1`; `propose`/`vote` remains test-only).
 
 ## Phase 2 — Production Node Core & Binary P2P Network *(In Progress)*
 - [x] Scaffold Rust node core (`chronocoin-rs/`) with `secp256k1` low-S, native `liboqs` ML-DSA-65, native `librandomx` light mode, consensus validation, reorgs, and CLI (`status`, `mine`, `keygen`, `serve`, `sync`).
 - [x] Replace HTTP/JSON + shared P2P tokens in `chronocoin-rs/` with `CC01` binary TCP framing, `Hello` handshake (`protocol_version`, `chain_id`, `genesis_hash`), `GetBlocks`/`Block` sync, `Tx` relay, `MAX_PEERS` cap, and misbehavior ban scoring (tested over `127.0.0.1` loopback).
 - [x] Enforce RandomX consensus-only in `chronocoin-rs/` (no BLAKE2b fallback in Rust core).
-- [x] Add peer address gossip (`GetPeers`/`Peers`), inbound/outbound connection caps (`24`/`8`), `/16` IPv4 (`/32` IPv6) subnet bucketing (basic eclipse/Sybil resistance), and exponential reconnect backoff in `chronocoin-rs/src/p2p.rs` *(DNS seeds still pending)*.
-- [ ] Add DNS seeds for initial public peer bootstrapping.
+- [x] Add peer address gossip (`GetPeers`/`Peers`), inbound/outbound connection caps (`24`/`8`), `/16` IPv4 (`/32` IPv6) subnet bucketing (basic eclipse/Sybil resistance), exponential reconnect backoff, and DNS seed resolver (`resolve_dns_seeds`, `bootstrap_from_dns_seeds`) in `chronocoin-rs/src/p2p.rs` *(public seed domains still pending Phase 4 operators)*.
+- [x] Add DNS seed resolution logic for initial peer bootstrapping *(public DNS seed records empty until independent operators deploy them)*.
 - [x] Implement header-first Initial Block Download (IBD) and bounded FIFO orphan block pool (`GetHeaders`/`Headers`, `validate_header_chain()`, `OrphanPool`).
 - [x] Add compact block relay codec, mempool reconstruction, and TCP message wiring (`GetCompactBlock`/`CompactBlock`, `GetBlockTxns`/`BlockTxns` in `chronocoin-rs/src/compact.rs` and `chronocoin-rs/src/p2p.rs`).
 - [ ] Cross-platform release builds (Linux x86_64, macOS arm64, Windows x86_64) verified on separate machines.
