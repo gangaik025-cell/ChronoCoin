@@ -55,7 +55,7 @@ fn end_to_end_mine_pqc_transfer_ecdsa_transfer_and_reorg() {
         sender: v2_addr.clone(),
         recipient: v1_addr.clone(),
         amount: 5 * COIN,
-        fee: 100,
+        fee: 1_000,
         nonce: 0,
         public_key: v2_pk,
         signature: vec![],

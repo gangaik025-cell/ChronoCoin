@@ -15,6 +15,7 @@ use crate::constants::{
     DEFAULT_TARGET_HEX, MAX_BLOCK_BYTES,
 };
 use crate::crypto::{encode_address, sha256d, verify_address, verify_ecdsa_secp256k1_low_s};
+use crate::mempool::{Mempool, MempoolError};
 use crate::native::{MlDsa65, RandomXLight};
 use crate::wire::{
     decode_hash32_hex, encode_header_v1, encode_tx_v1, BlockHeaderV1, TxType, TxV1, WireError,
@@ -41,6 +42,7 @@ pub enum ChainError {
     UnsupportedSigVersion(u16),
     SignatureRejected(&'static str),
     NativeCryptoError(&'static str),
+    Mempool(MempoolError),
 }
 
 impl fmt::Display for ChainError {
@@ -165,7 +167,7 @@ pub struct ChainState {
     pub nonces: HashMap<String, u64>,
     pub total_issued: u64,
     pub total_work: u128,
-    pub mempool: HashMap<[u8; 32], TxV1>,
+    pub mempool: Mempool,
 }
 
 impl ChainState {
@@ -187,7 +189,7 @@ impl ChainState {
             nonces: HashMap::new(),
             total_issued: 0,
             total_work: 0,
-            mempool: HashMap::new(),
+            mempool: Mempool::default(),
         };
         let genesis = s.make_genesis_block();
         s.total_work = block_work(&genesis.header.target);
@@ -334,7 +336,7 @@ impl ChainState {
     pub fn submit_tx(&mut self, tx: TxV1, mldsa: Option<&MlDsa65>) -> Result<[u8; 32], ChainError> {
         self.verify_tx_against(&tx, &self.balances, &self.nonces, mldsa)?;
         let id = tx_id(&tx)?;
-        self.mempool.insert(id, tx);
+        self.mempool.insert(id, tx).map_err(ChainError::Mempool)?;
         Ok(id)
     }
 
@@ -438,13 +440,17 @@ impl ChainState {
     }
 
     pub fn prune_mempool(&mut self, mldsa: Option<&MlDsa65>) {
-        let mut keep = HashMap::new();
-        for (id, tx) in &self.mempool {
+        let mut keep = Mempool::new(
+            self.mempool.max_bytes,
+            self.mempool.max_per_sender,
+            self.mempool.min_fee_per_kb,
+        );
+        for (id, tx) in self.mempool.iter() {
             if self
                 .verify_tx_against(tx, &self.balances, &self.nonces, mldsa)
                 .is_ok()
             {
-                keep.insert(*id, tx.clone());
+                let _ = keep.insert(*id, tx.clone());
             }
         }
         self.mempool = keep;
