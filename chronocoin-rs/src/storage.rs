@@ -1,24 +1,178 @@
-//! Atomic binary block storage (`blocks.bin`) with `CC01` framing, integrity checksums,
-//! crash-tail recovery, and atomic temp-file + fsync + rename reorg replacement.
+//! Atomic binary block storage (`blocks.bin`) and deterministic state snapshot index
+//! (`state.bin`) with framing, integrity checksums, crash-tail recovery, and atomic
+//! temp-file + fsync + rename replacement.
 //!
-//! Pure stdlib implementation (no C database dependency yet). Replays every block
-//! through `ChainState::add_block()` on startup to guarantee disk integrity.
+//! Pure stdlib implementation (no C database dependency yet). `state.bin` uses sorted
+//! `BTreeMap` serialization for byte-for-byte deterministic snapshots, while `blocks.bin`
+//! remains the canonical replayable block log.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::chain::{block_hash, BlockV1, ChainError, ChainState};
+use crate::constants::MAX_BLOCK_BYTES;
 use crate::crypto::sha256d;
 use crate::native::{MlDsa65, RandomXLight};
 use crate::wire::{
     decode_header_v1, decode_tx_v1, encode_header_v1, encode_tx_v1, TxV1, WireError, MAX_BLOCK_TXS,
     WIRE_MAGIC,
 };
-use crate::constants::MAX_BLOCK_BYTES;
 
 const RECORD_HEADER_LEN: usize = 4 + 4; // CC01 + u32 payload_len
 const RECORD_CHECKSUM_LEN: usize = 4; // first 4 bytes of sha256d(payload)
+const STATE_MAGIC: [u8; 4] = *b"CS01";
+const MAX_STATE_ENTRIES: usize = 1_000_000;
+const MAX_STATE_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateSnapshot {
+    pub height: u64,
+    pub tip_hash: [u8; 32],
+    pub total_issued: u64,
+    pub total_work: u128,
+    pub balances: BTreeMap<String, u64>,
+    pub nonces: BTreeMap<String, u64>,
+}
+
+impl StateSnapshot {
+    pub fn from_chain(chain: &ChainState) -> Self {
+        Self {
+            height: chain.height(),
+            tip_hash: chain.tip_hash(),
+            total_issued: chain.total_issued,
+            total_work: chain.total_work,
+            balances: chain.balances.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+            nonces: chain.nonces.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+        }
+    }
+}
+
+pub fn encode_state_snapshot(snap: &StateSnapshot) -> Result<Vec<u8>, String> {
+    if snap.balances.len() > MAX_STATE_ENTRIES || snap.nonces.len() > MAX_STATE_ENTRIES {
+        return Err("state snapshot exceeds MAX_STATE_ENTRIES".to_string());
+    }
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&snap.height.to_le_bytes());
+    payload.extend_from_slice(&snap.tip_hash);
+    payload.extend_from_slice(&snap.total_issued.to_le_bytes());
+    payload.extend_from_slice(&snap.total_work.to_le_bytes());
+
+    let write_map = |buf: &mut Vec<u8>, map: &BTreeMap<String, u64>| -> Result<(), String> {
+        buf.extend_from_slice(&(map.len() as u32).to_le_bytes());
+        for (k, v) in map {
+            let kb = k.as_bytes();
+            if kb.len() > 256 {
+                return Err("state key exceeds 256 bytes".to_string());
+            }
+            buf.extend_from_slice(&(kb.len() as u32).to_le_bytes());
+            buf.extend_from_slice(kb);
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        Ok(())
+    };
+    write_map(&mut payload, &snap.balances)?;
+    write_map(&mut payload, &snap.nonces)?;
+
+    if payload.len() > MAX_STATE_BYTES {
+        return Err("state snapshot exceeds MAX_STATE_BYTES".to_string());
+    }
+    let ck = sha256d(&payload);
+    let mut out = Vec::with_capacity(8 + payload.len() + RECORD_CHECKSUM_LEN);
+    out.extend_from_slice(&STATE_MAGIC);
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&payload);
+    out.extend_from_slice(&ck[..RECORD_CHECKSUM_LEN]);
+    Ok(out)
+}
+
+pub fn decode_state_snapshot(raw: &[u8]) -> Result<StateSnapshot, String> {
+    if raw.len() < 8 + RECORD_CHECKSUM_LEN {
+        return Err("state.bin truncated".to_string());
+    }
+    if raw[0..4] != STATE_MAGIC {
+        return Err("invalid state.bin magic".to_string());
+    }
+    let len = u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize;
+    if len > MAX_STATE_BYTES {
+        return Err("state.bin payload exceeds MAX_STATE_BYTES".to_string());
+    }
+    let expected_total = 8usize
+        .checked_add(len)
+        .and_then(|v| v.checked_add(RECORD_CHECKSUM_LEN))
+        .ok_or_else(|| "state.bin length overflow".to_string())?;
+    if raw.len() != expected_total {
+        return Err("state.bin length mismatch".to_string());
+    }
+    let payload = &raw[8..8 + len];
+    let given_ck = &raw[8 + len..expected_total];
+    let expected_ck = sha256d(payload);
+    if &expected_ck[..RECORD_CHECKSUM_LEN] != given_ck {
+        return Err("state.bin checksum mismatch".to_string());
+    }
+
+    if payload.len() < 8 + 32 + 8 + 16 {
+        return Err("state.bin header truncated".to_string());
+    }
+    let height = u64::from_le_bytes(payload[0..8].try_into().unwrap());
+    let mut tip_hash = [0u8; 32];
+    tip_hash.copy_from_slice(&payload[8..40]);
+    let total_issued = u64::from_le_bytes(payload[40..48].try_into().unwrap());
+    let total_work = u128::from_le_bytes(payload[48..64].try_into().unwrap());
+
+    let mut off = 64usize;
+    let read_map = |buf: &[u8], o: &mut usize| -> Result<BTreeMap<String, u64>, String> {
+        let end = o.checked_add(4).ok_or_else(|| "state map count overflow".to_string())?;
+        if end > buf.len() {
+            return Err("state map count truncated".to_string());
+        }
+        let count = u32::from_le_bytes(buf[*o..end].try_into().unwrap()) as usize;
+        if count > MAX_STATE_ENTRIES {
+            return Err("state map exceeds MAX_STATE_ENTRIES".to_string());
+        }
+        *o = end;
+        let mut map = BTreeMap::new();
+        for _ in 0..count {
+            let klen_end = o.checked_add(4).ok_or_else(|| "state key len overflow".to_string())?;
+            if klen_end > buf.len() {
+                return Err("state key len truncated".to_string());
+            }
+            let klen = u32::from_le_bytes(buf[*o..klen_end].try_into().unwrap()) as usize;
+            if klen > 256 {
+                return Err("state key exceeds 256 bytes".to_string());
+            }
+            *o = klen_end;
+            let k_end = o.checked_add(klen).ok_or_else(|| "state key overflow".to_string())?;
+            let v_end = k_end.checked_add(8).ok_or_else(|| "state val overflow".to_string())?;
+            if v_end > buf.len() {
+                return Err("state entry truncated".to_string());
+            }
+            let key = std::str::from_utf8(&buf[*o..k_end])
+                .map_err(|_| "state key invalid utf-8".to_string())?
+                .to_owned();
+            let val = u64::from_le_bytes(buf[k_end..v_end].try_into().unwrap());
+            map.insert(key, val);
+            *o = v_end;
+        }
+        Ok(map)
+    };
+
+    let balances = read_map(payload, &mut off)?;
+    let nonces = read_map(payload, &mut off)?;
+    if off != payload.len() {
+        return Err("state.bin trailing bytes".to_string());
+    }
+
+    Ok(StateSnapshot {
+        height,
+        tip_hash,
+        total_issued,
+        total_work,
+        balances,
+        nonces,
+    })
+}
 
 pub fn encode_block_v1(block: &BlockV1) -> Result<Vec<u8>, WireError> {
     let header_bytes = encode_header_v1(&block.header)?;
@@ -115,6 +269,7 @@ fn frame_record(payload: &[u8]) -> Vec<u8> {
 
 pub struct BlockStore {
     path: PathBuf,
+    state_path: PathBuf,
 }
 
 impl BlockStore {
@@ -123,11 +278,47 @@ impl BlockStore {
         fs::create_dir_all(dir).map_err(|e| format!("create data dir failed: {e}"))?;
         Ok(Self {
             path: dir.join("blocks.bin"),
+            state_path: dir.join("state.bin"),
         })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn state_path(&self) -> &Path {
+        &self.state_path
+    }
+
+    /// Atomically persist a deterministic `StateSnapshot` (`state.bin.tmp` + fsync + rename).
+    pub fn save_state_snapshot(&self, chain: &ChainState) -> Result<(), String> {
+        let snap = StateSnapshot::from_chain(chain);
+        let bytes = encode_state_snapshot(&snap)?;
+        let tmp_path = self.state_path.with_extension("bin.tmp");
+        {
+            let mut f = File::create(&tmp_path)
+                .map_err(|e| format!("create state.bin.tmp failed: {e}"))?;
+            f.write_all(&bytes)
+                .map_err(|e| format!("write state.bin.tmp failed: {e}"))?;
+            f.sync_all()
+                .map_err(|e| format!("fsync state.bin.tmp failed: {e}"))?;
+        }
+        fs::rename(&tmp_path, &self.state_path)
+            .map_err(|e| format!("atomic rename state.bin.tmp -> state.bin failed: {e}"))?;
+        Ok(())
+    }
+
+    /// Load `state.bin` if present, verifying magic, bounds, and `sha256d` checksum.
+    pub fn load_state_snapshot(&self) -> Result<Option<StateSnapshot>, String> {
+        if !self.state_path.exists() {
+            return Ok(None);
+        }
+        let mut raw = Vec::new();
+        File::open(&self.state_path)
+            .map_err(|e| format!("open state.bin failed: {e}"))?
+            .read_to_end(&mut raw)
+            .map_err(|e| format!("read state.bin failed: {e}"))?;
+        decode_state_snapshot(&raw).map(Some)
     }
 
     /// Read all valid framed blocks. If a truncated crash-tail is found at EOF,
@@ -161,7 +352,6 @@ impl BlockStore {
             }
             let record_end = offset + RECORD_HEADER_LEN + len + RECORD_CHECKSUM_LEN;
             if record_end > raw.len() {
-                // Incomplete tail record from a crash mid-append.
                 needs_truncate = true;
                 break;
             }

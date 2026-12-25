@@ -67,3 +67,42 @@ fn storage_persists_repairs_crash_tail_and_replaces_on_reorg() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn state_snapshot_persists_deterministically_and_detects_tampering() {
+    let dir = temp_dir("state_snap");
+    let store = BlockStore::open(&dir).unwrap();
+    let mut rx =
+        RandomXLight::load(DEFAULT_RANDOMX_SEED_KEY).expect("load ../localchain/native/librandomx.dylib");
+    let mldsa = MlDsa65::load().expect("load ../localchain/native/liboqs.dylib");
+    let miner = encode_address(2, &[0x77; 1952]);
+    let now_utc = 1_700_000_200;
+
+    assert!(store.load_state_snapshot().unwrap().is_none());
+
+    let mut chain = ChainState::testnet(TESTNET_HALVING_INTERVAL, 2);
+    let b1 = chain.mine_next_block(&miner, vec![], 1_700_000_005, &mut rx).unwrap();
+    chain.add_block(b1, now_utc, &mut rx, Some(&mldsa)).unwrap();
+
+    store.save_state_snapshot(&chain).unwrap();
+    let first_bytes = std::fs::read(store.state_path()).unwrap();
+    // Re-saving unchanged state produces byte-for-byte identical output (BTreeMap sorted).
+    store.save_state_snapshot(&chain).unwrap();
+    let second_bytes = std::fs::read(store.state_path()).unwrap();
+    assert_eq!(first_bytes, second_bytes);
+
+    let snap = store.load_state_snapshot().unwrap().unwrap();
+    assert_eq!(snap.height, 1);
+    assert_eq!(snap.tip_hash, chain.tip_hash());
+    assert_eq!(snap.total_issued, 50 * COIN);
+    assert_eq!(snap.total_work, chain.total_work);
+    assert_eq!(snap.balances.get(&miner).copied(), Some(50 * COIN));
+
+    // Single-bit flip in state.bin must be rejected by sha256d checksum.
+    let mut bad = first_bytes;
+    bad[10] ^= 0x01;
+    std::fs::write(store.state_path(), &bad).unwrap();
+    assert!(store.load_state_snapshot().is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
