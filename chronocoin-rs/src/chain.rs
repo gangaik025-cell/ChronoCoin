@@ -3,7 +3,7 @@
 //! Uses `CC01` canonical binary encoding (`wire.rs`) for `tx_id`, `block_hash`,
 //! `signing_bytes`, and PoW headers—completely eliminating JSON parser ambiguity.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
 use crate::consensus::{
@@ -94,9 +94,6 @@ pub fn block_hash(header: &BlockHeaderV1) -> Result<[u8; 32], WireError> {
 
 /// Approximate exact `floor(2^256 / (target + 1))` using 256-bit long division.
 pub fn block_work(target: &[u8; 32]) -> u128 {
-    // Compute 2^256 / (target + 1) by finding the most significant nonzero byte;
-    // for test/real PoW targets this stays exact for leading-byte shifts and
-    // monotonically increases as `target` decreases.
     let mut div = *target;
     let mut carry = 1u16;
     for b in div.iter_mut().rev() {
@@ -113,18 +110,15 @@ pub fn block_work(target: &[u8; 32]) -> u128 {
     if div.iter().all(|&b| b == 0) {
         return u128::MAX;
     }
-    // Full binary long division of 2^256 by `div`.
-    let mut rem = [0u8; 33]; // 264-bit remainder (enough for div << 1)
+    let mut rem = [0u8; 33];
     let mut q = [0u8; 32];
     for bit_idx in 0..=256 {
-        // Shift rem left by 1; bring in bit (2^256 has only bit 0 = 1).
         let mut c = if bit_idx == 0 { 1u8 } else { 0u8 };
         for b in rem.iter_mut().rev() {
             let next_c = *b >> 7;
             *b = (*b << 1) | c;
             c = next_c;
         }
-        // Compare rem >= div (rem[0] is MSB overflow byte).
         let ge = rem[0] > 0 || rem[1..] >= div[..];
         if ge {
             let mut borrow = 0i16;
@@ -405,7 +399,6 @@ impl ChainState {
         }
         verify_address(&coinbase.recipient).ok_or(ChainError::BadRecipientAddress)?;
 
-        // Stage balance/nonce mutations atomically before committing.
         let mut staged_balances = self.balances.clone();
         let mut staged_nonces = self.nonces.clone();
         let mut total_fees: u64 = 0;
@@ -546,5 +539,197 @@ impl ChainState {
             }
             header.nonce = header.nonce.wrapping_add(1);
         }
+    }
+
+    /// Validate a contiguous sequence of headers starting at `self.height() + 1`
+    /// (height, `prev_hash`, retarget target, MTP/future bounds, and RandomX PoW)
+    /// without downloading full transaction bodies. Returns total added work.
+    pub fn validate_header_chain(
+        &self,
+        headers: &[BlockHeaderV1],
+        now_utc: u64,
+        rx: &mut RandomXLight,
+    ) -> Result<u128, ChainError> {
+        if headers.is_empty() {
+            return Ok(0);
+        }
+        let mut prev_ts: Vec<u64> = self.blocks.iter().map(|b| b.header.timestamp).collect();
+        let mut expected_height = self.height() + 1;
+        let mut expected_prev = self.tip_hash();
+        let mut added_work: u128 = 0;
+
+        let mut header_history: Vec<BlockHeaderV1> =
+            self.blocks.iter().map(|b| b.header.clone()).collect();
+
+        for h in headers {
+            if h.height != expected_height {
+                return Err(ChainError::BadHeight {
+                    expected: expected_height,
+                    got: h.height,
+                });
+            }
+            if h.prev_hash != expected_prev {
+                return Err(ChainError::BadPrevHash);
+            }
+            let expected_target = if expected_height <= crate::constants::RETARGET_INTERVAL {
+                decode_hash32_hex(DEFAULT_TARGET_HEX).expect("valid DEFAULT_TARGET_HEX")
+            } else {
+                let prev = &header_history[(expected_height - 1) as usize];
+                let win_start =
+                    &header_history[(expected_height - crate::constants::RETARGET_INTERVAL) as usize];
+                next_target(
+                    expected_height,
+                    prev.target,
+                    prev.timestamp,
+                    win_start.timestamp,
+                    self.target_block_time_sec,
+                )
+            };
+            if h.target != expected_target {
+                return Err(ChainError::Consensus(ConsensusError::BadTarget));
+            }
+            check_timestamp_bounds(h.timestamp, &prev_ts, now_utc)?;
+
+            let seed = if self.randomx_seed_interval == 0
+                || expected_height < self.randomx_seed_interval
+            {
+                DEFAULT_RANDOMX_SEED_KEY.to_vec()
+            } else {
+                let anchor_h =
+                    ((expected_height / self.randomx_seed_interval) * self.randomx_seed_interval) - 1;
+                hex::encode(block_hash(&header_history[anchor_h as usize])?).into_bytes()
+            };
+            let hb = encode_header_v1(h)?;
+            let pow = rx.hash(&hb, &seed).map_err(ChainError::NativeCryptoError)?;
+            if !pow_meets_target(&pow, &expected_target) {
+                return Err(ChainError::Consensus(ConsensusError::PowTargetNotMet));
+            }
+
+            added_work = added_work.saturating_add(block_work(&expected_target));
+            prev_ts.push(h.timestamp);
+            expected_prev = sha256d(&hb);
+            header_history.push(h.clone());
+            expected_height += 1;
+        }
+        Ok(added_work)
+    }
+}
+
+/// Default cap on buffered out-of-order orphan blocks (DoS bound).
+pub const MAX_ORPHAN_BLOCKS: usize = 64;
+
+/// Bounded FIFO orphan block pool keyed by `block_hash`.
+#[derive(Debug, Clone, Default)]
+pub struct OrphanPool {
+    by_hash: HashMap<[u8; 32], BlockV1>,
+    order: VecDeque<[u8; 32]>,
+    pub max_orphans: usize,
+}
+
+impl OrphanPool {
+    pub fn new(max_orphans: usize) -> Self {
+        Self {
+            by_hash: HashMap::new(),
+            order: VecDeque::new(),
+            max_orphans: max_orphans.max(1),
+        }
+    }
+
+    pub fn with_default_cap() -> Self {
+        Self::new(MAX_ORPHAN_BLOCKS)
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_hash.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_hash.is_empty()
+    }
+
+    pub fn contains_hash(&self, hash: &[u8; 32]) -> bool {
+        self.by_hash.contains_key(hash)
+    }
+
+    /// Insert an orphan block, evicting the oldest entry if at capacity.
+    pub fn insert(&mut self, block: BlockV1) -> Result<bool, WireError> {
+        let hash = block_hash(&block.header)?;
+        if self.by_hash.contains_key(&hash) {
+            return Ok(false);
+        }
+        while self.by_hash.len() >= self.max_orphans {
+            if let Some(oldest) = self.order.pop_front() {
+                self.by_hash.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(hash);
+        self.by_hash.insert(hash, block);
+        Ok(true)
+    }
+
+    /// Remove and return all buffered orphan blocks whose `prev_hash == parent_hash`.
+    pub fn take_children(&mut self, parent_hash: &[u8; 32]) -> Vec<BlockV1> {
+        let child_hashes: Vec<[u8; 32]> = self
+            .by_hash
+            .iter()
+            .filter(|(_, b)| &b.header.prev_hash == parent_hash)
+            .map(|(h, _)| *h)
+            .collect();
+        let mut out = Vec::with_capacity(child_hashes.len());
+        for h in child_hashes {
+            if let Some(b) = self.by_hash.remove(&h) {
+                out.push(b);
+            }
+        }
+        if !out.is_empty() {
+            self.order.retain(|h| self.by_hash.contains_key(h));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_block(height: u64, prev_hash: [u8; 32], nonce: u64) -> BlockV1 {
+        BlockV1 {
+            header: BlockHeaderV1 {
+                version: 1,
+                height,
+                prev_hash,
+                timestamp: 1_700_000_000 + height,
+                merkle_root: [0u8; 32],
+                target: decode_hash32_hex(DEFAULT_TARGET_HEX).unwrap(),
+                nonce,
+                miner: "TEST".to_string(),
+            },
+            txs: vec![],
+        }
+    }
+
+    #[test]
+    fn orphan_pool_evicts_oldest_and_drains_children() {
+        let mut pool = OrphanPool::new(2);
+        let b1 = dummy_block(1, [0x11; 32], 1);
+        let h1 = block_hash(&b1.header).unwrap();
+        let b2 = dummy_block(2, h1, 2);
+        let b3 = dummy_block(3, [0x33; 32], 3);
+
+        assert!(pool.insert(b1.clone()).unwrap());
+        assert!(!pool.insert(b1).unwrap());
+        assert!(pool.insert(b2).unwrap());
+        assert_eq!(pool.len(), 2);
+
+        assert!(pool.insert(b3).unwrap());
+        assert_eq!(pool.len(), 2);
+        assert!(!pool.contains_hash(&h1));
+
+        let children = pool.take_children(&h1);
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].header.height, 2);
+        assert_eq!(pool.len(), 1);
     }
 }

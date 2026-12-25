@@ -16,7 +16,8 @@
 - [x] Enforce RandomX consensus-only in `chronocoin-rs/` (no BLAKE2b fallback in Rust core).
 - [x] Add peer address gossip (`GetPeers`/`Peers`), inbound/outbound connection caps (`24`/`8`), `/16` IPv4 (`/32` IPv6) subnet bucketing (basic eclipse/Sybil resistance), and exponential reconnect backoff in `chronocoin-rs/src/p2p.rs` *(DNS seeds still pending)*.
 - [ ] Add DNS seeds for initial public peer bootstrapping.
-- [ ] Implement header-first Initial Block Download (IBD), orphan block pool, and compact block relay.
+- [x] Implement header-first Initial Block Download (IBD) and bounded FIFO orphan block pool (`GetHeaders`/`Headers`, `validate_header_chain()`, `OrphanPool`) *(compact block relay still pending)*.
+- [ ] Add compact block relay.
 - [ ] Cross-platform release builds (Linux x86_64, macOS arm64, Windows x86_64) verified on separate machines.
 
 ## Phase 3 — Storage, Fee Market & Wallet Hardening *(In Progress)*

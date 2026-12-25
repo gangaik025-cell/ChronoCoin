@@ -2,7 +2,8 @@
 //!
 //! Features:
 //! - Strict `Hello` handshake (`protocol_version`, `chain_id`, `genesis_hash`)
-//! - `GetBlocks` / `Block` sync, `Tx` relay, `Ping`/`Pong`, `GetPeers`/`Peers` gossip
+//! - Header-first IBD (`GetHeaders`/`Headers`), `GetBlocks`/`Block` sync, orphan pool
+//! - `Tx` relay, `Ping`/`Pong`, `GetPeers`/`Peers` gossip
 //! - `MAX_FRAME_BYTES` cap, short socket timeouts, inbound/outbound caps (`24`/`8`),
 //!   `/16` IPv4 (`/32` IPv6) subnet bucketing, exponential reconnect backoff, and ban scoring.
 
@@ -13,10 +14,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use crate::chain::{block_hash, BlockV1, ChainState};
+use crate::chain::{block_hash, BlockV1, ChainState, OrphanPool};
 use crate::native::{MlDsa65, RandomXLight};
 use crate::storage::{decode_block_v1, encode_block_v1, BlockStore};
-use crate::wire::{decode_tx_v1, encode_frame_v1, encode_tx_v1, WireError, MAX_FRAME_BYTES, WIRE_MAGIC};
+use crate::wire::{
+    decode_header_v1, decode_tx_v1, encode_frame_v1, encode_header_v1, encode_tx_v1,
+    BlockHeaderV1, WireError, MAX_FRAME_BYTES, WIRE_MAGIC,
+};
 
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_PEERS: usize = 32;
@@ -24,6 +28,7 @@ pub const MAX_INBOUND_PEERS: usize = 24;
 pub const MAX_OUTBOUND_PEERS: usize = 8;
 pub const MAX_PEERS_PER_SUBNET: usize = 4;
 pub const MAX_GOSSIP_PEERS: usize = 16;
+pub const MAX_HEADERS_PER_MSG: usize = 2_000;
 pub const BAN_THRESHOLD: u32 = 5;
 pub const BACKOFF_BASE_SECS: u64 = 2;
 pub const BACKOFF_MAX_SECS: u64 = 300;
@@ -116,6 +121,59 @@ pub fn decode_peers(buf: &[u8]) -> Result<Vec<String>, WireError> {
     Ok(out)
 }
 
+pub fn encode_headers(headers: &[BlockHeaderV1]) -> Result<Vec<u8>, WireError> {
+    let capped = &headers[..headers.len().min(MAX_HEADERS_PER_MSG)];
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&(capped.len() as u32).to_le_bytes());
+    for h in capped {
+        let hb = encode_header_v1(h)?;
+        buf.extend_from_slice(&(hb.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&hb);
+    }
+    Ok(buf)
+}
+
+pub fn decode_headers(buf: &[u8]) -> Result<Vec<BlockHeaderV1>, WireError> {
+    if buf.len() < 4 {
+        return Err(WireError::Truncated("headers count"));
+    }
+    let count = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
+    if count > MAX_HEADERS_PER_MSG {
+        return Err(WireError::LengthExceeded {
+            field: "headers_count",
+            len: count,
+            max: MAX_HEADERS_PER_MSG,
+        });
+    }
+    let mut off = 4usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let end = off.checked_add(4).ok_or(WireError::Truncated("header len"))?;
+        if end > buf.len() {
+            return Err(WireError::Truncated("header len"));
+        }
+        let len = u32::from_le_bytes(buf[off..end].try_into().unwrap()) as usize;
+        off = end;
+        if len == 0 || len > 512 {
+            return Err(WireError::LengthExceeded {
+                field: "header_bytes",
+                len,
+                max: 512,
+            });
+        }
+        let h_end = off.checked_add(len).ok_or(WireError::Truncated("header bytes"))?;
+        if h_end > buf.len() {
+            return Err(WireError::Truncated("header bytes"));
+        }
+        out.push(decode_header_v1(&buf[off..h_end])?);
+        off = h_end;
+    }
+    if off != buf.len() {
+        return Err(WireError::TrailingBytes("headers"));
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum MsgType {
@@ -127,6 +185,8 @@ pub enum MsgType {
     Tx = 0x06,
     GetPeers = 0x07,
     Peers = 0x08,
+    GetHeaders = 0x09,
+    Headers = 0x0a,
 }
 
 impl MsgType {
@@ -140,6 +200,8 @@ impl MsgType {
             0x06 => Some(Self::Tx),
             0x07 => Some(Self::GetPeers),
             0x08 => Some(Self::Peers),
+            0x09 => Some(Self::GetHeaders),
+            0x0a => Some(Self::Headers),
             _ => None,
         }
     }
@@ -233,6 +295,7 @@ pub struct P2pNode {
     pub peer_kinds: Arc<Mutex<HashMap<String, PeerKind>>>,
     pub scores: Arc<Mutex<HashMap<String, u32>>>,
     pub backoff: Arc<Mutex<HashMap<String, PeerBackoff>>>,
+    pub orphans: Arc<Mutex<OrphanPool>>,
 }
 
 impl P2pNode {
@@ -244,6 +307,7 @@ impl P2pNode {
             peer_kinds: Arc::new(Mutex::new(HashMap::new())),
             scores: Arc::new(Mutex::new(HashMap::new())),
             backoff: Arc::new(Mutex::new(HashMap::new())),
+            orphans: Arc::new(Mutex::new(OrphanPool::with_default_cap())),
         }
     }
 
@@ -326,6 +390,47 @@ impl P2pNode {
         }
     }
 
+    /// Submit a block that may arrive out of order. Future blocks whose parent is
+    /// missing are buffered in `orphans` and automatically drained once their parent connects.
+    pub fn submit_block(
+        &self,
+        block: BlockV1,
+        now_utc: u64,
+        rx: &mut RandomXLight,
+        mldsa: Option<&MlDsa65>,
+    ) -> Result<usize, String> {
+        let (tip_h, tip_hash) = {
+            let c = self.chain.lock().unwrap();
+            (c.height(), c.tip_hash())
+        };
+        if block.header.height > tip_h + 1 || block.header.prev_hash != tip_hash {
+            if block.header.height > tip_h {
+                self.orphans
+                    .lock()
+                    .unwrap()
+                    .insert(block)
+                    .map_err(|e| e.to_string())?;
+                return Ok(0);
+            }
+            return Err("stale or conflicting block".to_string());
+        }
+
+        let mut connected = 0usize;
+        let mut queue = vec![block];
+        while let Some(b) = queue.pop() {
+            let hash = {
+                let mut c = self.chain.lock().unwrap();
+                c.add_block(b.clone(), now_utc, rx, mldsa)
+                    .map_err(|e| format!("rejected block: {e}"))?
+            };
+            self.store.append_block(&b)?;
+            connected += 1;
+            let children = self.orphans.lock().unwrap().take_children(&hash);
+            queue.extend(children);
+        }
+        Ok(connected)
+    }
+
     fn local_hello(&self) -> HelloMsg {
         let c = self.chain.lock().unwrap();
         HelloMsg {
@@ -337,7 +442,7 @@ impl P2pNode {
         }
     }
 
-    /// Spawn a background TCP listener serving `Hello`, `Ping`, `GetBlocks`, `GetPeers`, and `Tx`.
+    /// Spawn a background TCP listener serving `Hello`, `Ping`, `GetHeaders`, `GetBlocks`, `GetPeers`, and `Tx`.
     pub fn spawn_server(&self, bind_addr: &str) -> Result<String, String> {
         let listener = TcpListener::bind(bind_addr).map_err(|e| format!("bind failed: {e}"))?;
         let local_addr = listener
@@ -402,6 +507,90 @@ impl P2pNode {
             }
         }
         Ok(added)
+    }
+
+    /// Header-first Initial Block Download: fetches and validates PoW header chains
+    /// before downloading full transaction-bearing blocks.
+    pub fn sync_headers_first(
+        &self,
+        peer_addr: &str,
+        now_utc: u64,
+        rx: &mut RandomXLight,
+        mldsa: Option<&MlDsa65>,
+    ) -> Result<usize, String> {
+        if !self.can_dial(peer_addr, now_utc) {
+            return Err(format!("peer {peer_addr} is banned or backing off"));
+        }
+        let mut stream = TcpStream::connect(peer_addr).map_err(|e| {
+            self.record_dial_failure(peer_addr, now_utc);
+            format!("connect {peer_addr} failed: {e}")
+        })?;
+        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+
+        let local = self.local_hello();
+        write_frame(&mut stream, MsgType::Hello, &encode_hello(&local))?;
+        let (resp_type, resp_payload) = read_frame(&mut stream)?;
+        if resp_type != MsgType::Hello {
+            self.record_misbehavior(peer_addr, 2);
+            return Err("expected Hello response".to_string());
+        }
+        let remote = decode_hello(&resp_payload).map_err(|e| {
+            self.record_misbehavior(peer_addr, 2);
+            e.to_string()
+        })?;
+        if remote.protocol_version != PROTOCOL_VERSION
+            || remote.chain_id != local.chain_id
+            || remote.genesis_hash != local.genesis_hash
+        {
+            self.record_misbehavior(peer_addr, BAN_THRESHOLD);
+            return Err("handshake mismatch".to_string());
+        }
+
+        self.record_dial_success(peer_addr);
+        self.add_peer_with_kind(peer_addr, PeerKind::Outbound);
+        if remote.height <= local.height {
+            return Ok(0);
+        }
+
+        let from_height = local.height + 1;
+        write_frame(&mut stream, MsgType::GetHeaders, &from_height.to_le_bytes())?;
+        let (ht, h_payload) = read_frame(&mut stream)?;
+        if ht != MsgType::Headers {
+            self.record_misbehavior(peer_addr, 2);
+            return Err("expected Headers response".to_string());
+        }
+        let headers = decode_headers(&h_payload).map_err(|e| {
+            self.record_misbehavior(peer_addr, 2);
+            e.to_string()
+        })?;
+        {
+            let c = self.chain.lock().unwrap();
+            c.validate_header_chain(&headers, now_utc, rx).map_err(|e| {
+                self.record_misbehavior(peer_addr, 3);
+                format!("header-first IBD rejected header chain: {e}")
+            })?;
+        }
+        if headers.is_empty() {
+            return Ok(0);
+        }
+
+        // Headers verified — now fetch full blocks for the validated range.
+        write_frame(&mut stream, MsgType::GetBlocks, &from_height.to_le_bytes())?;
+        let mut synced = 0usize;
+        for _ in 0..headers.len() {
+            let (mt, payload) = read_frame(&mut stream)?;
+            if mt != MsgType::Block {
+                self.record_misbehavior(peer_addr, 2);
+                return Err("expected Block frame during header-first sync".to_string());
+            }
+            let block: BlockV1 = decode_block_v1(&payload).map_err(|e| {
+                self.record_misbehavior(peer_addr, 2);
+                e.to_string()
+            })?;
+            synced += self.submit_block(block, now_utc, rx, mldsa)?;
+        }
+        Ok(synced)
     }
 
     /// Connect to `peer_addr`, verify `Hello` handshake, and sync missing blocks via `GetBlocks`.
@@ -525,6 +714,26 @@ fn handle_connection(node: P2pNode, mut stream: TcpStream) -> Result<(), String>
         };
         match msg_type {
             MsgType::Ping => write_frame(&mut stream, MsgType::Pong, &[])?,
+            MsgType::GetHeaders => {
+                if body.len() != 8 {
+                    return Err("invalid GetHeaders length".to_string());
+                }
+                let from = u64::from_le_bytes(body[0..8].try_into().unwrap()) as usize;
+                let headers: Vec<BlockHeaderV1> = {
+                    let c = node.chain.lock().unwrap();
+                    if from < c.blocks.len() {
+                        c.blocks[from..]
+                            .iter()
+                            .take(MAX_HEADERS_PER_MSG)
+                            .map(|b| b.header.clone())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    }
+                };
+                let encoded = encode_headers(&headers).map_err(|e| e.to_string())?;
+                write_frame(&mut stream, MsgType::Headers, &encoded)?;
+            }
             MsgType::GetBlocks => {
                 if body.len() != 8 {
                     return Err("invalid GetBlocks length".to_string());
@@ -602,21 +811,36 @@ mod tests {
     }
 
     #[test]
+    fn headers_codec_roundtrip_and_strict_bounds() {
+        let node = dummy_node();
+        let h = node.chain.lock().unwrap().blocks[0].header.clone();
+        let enc = encode_headers(&[h.clone()]).unwrap();
+        assert_eq!(decode_headers(&enc).unwrap(), vec![h]);
+
+        let mut trailing = enc;
+        trailing.push(0x00);
+        assert_eq!(decode_headers(&trailing), Err(WireError::TrailingBytes("headers")));
+
+        let too_many = ((MAX_HEADERS_PER_MSG as u32) + 1).to_le_bytes();
+        assert!(matches!(
+            decode_headers(&too_many),
+            Err(WireError::LengthExceeded { field: "headers_count", .. })
+        ));
+    }
+
+    #[test]
     fn enforces_subnet_cap_directional_cap_and_backoff() {
         let node = dummy_node();
-        // /16 subnet cap = 4
         for i in 1..=4 {
             assert!(node.add_peer_with_kind(&format!("198.51.100.{i}:9000"), PeerKind::Outbound));
         }
         assert!(!node.add_peer_with_kind("198.51.100.5:9000", PeerKind::Outbound));
 
-        // Different /16 subnet fills remaining outbound cap (8 total)
         for i in 1..=4 {
             assert!(node.add_peer_with_kind(&format!("203.0.113.{i}:9000"), PeerKind::Outbound));
         }
         assert!(!node.add_peer_with_kind("192.0.2.1:9000", PeerKind::Outbound));
 
-        // Exponential backoff doubles and caps at BACKOFF_MAX_SECS, resets on success
         let d1 = node.record_dial_failure("192.0.2.9:9000", 1_000);
         let d2 = node.record_dial_failure("192.0.2.9:9000", 1_000);
         assert_eq!(d1, BACKOFF_BASE_SECS);

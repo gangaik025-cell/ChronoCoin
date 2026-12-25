@@ -28,7 +28,6 @@ fn binary_tcp_p2p_syncs_mldsa65_blocks_and_rejects_foreign_chain() {
     let mldsa = MlDsa65::load().expect("load ../localchain/native/liboqs.dylib");
     let now_utc = 1_700_000_200;
 
-    // Set up Node A (mines height 2 with an ML-DSA-65 v2 -> v1 transfer).
     let dir_a = temp_dir("node_a");
     let store_a = BlockStore::open(&dir_a).unwrap();
     let chain_a = load_or_init_chain(
@@ -71,7 +70,6 @@ fn binary_tcp_p2p_syncs_mldsa65_blocks_and_rejects_foreign_chain() {
         node_a.store.append_block(&b2).unwrap();
     }
 
-    // Node B connects over CC01 binary TCP and syncs from genesis to height 2.
     let dir_b = temp_dir("node_b");
     let store_b = BlockStore::open(&dir_b).unwrap();
     let chain_b = load_or_init_chain(
@@ -100,7 +98,6 @@ fn binary_tcp_p2p_syncs_mldsa65_blocks_and_rejects_foreign_chain() {
     assert_eq!((hb, tb, wb, bal_b), (ha, ta, wa, bal_a));
     assert_eq!(bal_b, Some(7 * COIN));
 
-    // Foreign-chain Node C must be rejected and banned during Hello handshake.
     let dir_c = temp_dir("node_c");
     let store_c = BlockStore::open(&dir_c).unwrap();
     let foreign = ChainState::new(
@@ -162,4 +159,82 @@ fn p2p_gossips_peers_over_binary_tcp() {
 
     let _ = std::fs::remove_dir_all(&dir_a);
     let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn header_first_ibd_and_orphan_pool_drain_work() {
+    let mut rx = RandomXLight::load(DEFAULT_RANDOMX_SEED_KEY)
+        .expect("load ../localchain/native/librandomx.dylib");
+    let mldsa = MlDsa65::load().expect("load ../localchain/native/liboqs.dylib");
+    let now_utc = 1_700_000_200;
+
+    let dir_a = temp_dir("ibd_a");
+    let store_a = BlockStore::open(&dir_a).unwrap();
+    let chain_a = load_or_init_chain(
+        &store_a,
+        ChainState::testnet(TESTNET_HALVING_INTERVAL, 2),
+        now_utc,
+        &mut rx,
+        Some(&mldsa),
+    )
+    .unwrap();
+    let node_a = P2pNode::new(chain_a, store_a);
+    let miner = encode_address(1, &[0x44; 56]);
+    let (b1, b2) = {
+        let mut c = node_a.chain.lock().unwrap();
+        let b1 = c.mine_next_block(&miner, vec![], 1_700_000_005, &mut rx).unwrap();
+        c.add_block(b1.clone(), now_utc, &mut rx, Some(&mldsa)).unwrap();
+        node_a.store.append_block(&b1).unwrap();
+        let b2 = c.mine_next_block(&miner, vec![], 1_700_000_010, &mut rx).unwrap();
+        c.add_block(b2.clone(), now_utc, &mut rx, Some(&mldsa)).unwrap();
+        node_a.store.append_block(&b2).unwrap();
+        (b1, b2)
+    };
+    let addr_a = node_a.spawn_server("127.0.0.1:0").expect("start node A");
+
+    // 1. Header-first IBD over loopback TCP.
+    let dir_b = temp_dir("ibd_b");
+    let store_b = BlockStore::open(&dir_b).unwrap();
+    let chain_b = load_or_init_chain(
+        &store_b,
+        ChainState::testnet(TESTNET_HALVING_INTERVAL, 2),
+        now_utc,
+        &mut rx,
+        Some(&mldsa),
+    )
+    .unwrap();
+    let node_b = P2pNode::new(chain_b, store_b);
+    let synced = node_b
+        .sync_headers_first(&addr_a, now_utc, &mut rx, Some(&mldsa))
+        .expect("header-first IBD");
+    assert_eq!(synced, 2);
+    assert_eq!(node_b.chain.lock().unwrap().height(), 2);
+
+    // 2. Out-of-order block delivery: submit b2 before b1.
+    let dir_c = temp_dir("orphan_c");
+    let store_c = BlockStore::open(&dir_c).unwrap();
+    let chain_c = load_or_init_chain(
+        &store_c,
+        ChainState::testnet(TESTNET_HALVING_INTERVAL, 2),
+        now_utc,
+        &mut rx,
+        Some(&mldsa),
+    )
+    .unwrap();
+    let node_c = P2pNode::new(chain_c, store_c);
+    assert_eq!(
+        node_c.submit_block(b2, now_utc, &mut rx, Some(&mldsa)).unwrap(),
+        0
+    );
+    assert_eq!(node_c.orphans.lock().unwrap().len(), 1);
+    assert_eq!(
+        node_c.submit_block(b1, now_utc, &mut rx, Some(&mldsa)).unwrap(),
+        2
+    );
+    assert_eq!(node_c.orphans.lock().unwrap().len(), 0);
+    assert_eq!(node_c.chain.lock().unwrap().height(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+    let _ = std::fs::remove_dir_all(&dir_c);
 }
