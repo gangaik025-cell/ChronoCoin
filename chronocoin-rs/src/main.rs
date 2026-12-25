@@ -1,0 +1,161 @@
+//! Standalone ChronoCoin Rust node CLI (`chronocoin-node`).
+//!
+//! Subcommands:
+//!   status --data-dir <dir>
+//!   mine   --data-dir <dir> --miner <addr> [--count <n>]
+//!   keygen --version <1|2>
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chronocoin_core::chain::ChainState;
+use chronocoin_core::constants::{
+    DEFAULT_RANDOMX_SEED_KEY, TESTNET_HALVING_INTERVAL, TESTNET_RANDOMX_SEED_INTERVAL,
+};
+use chronocoin_core::crypto::{encode_address, encode_secp256k1_spki_der, verify_address};
+use chronocoin_core::native::{MlDsa65, RandomXLight};
+use chronocoin_core::storage::{load_or_init_chain, BlockStore};
+use k256::ecdsa::SigningKey;
+
+fn now_utc() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_700_000_000)
+}
+
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    let mut i = 0;
+    while i + 1 < args.len() {
+        if args[i] == flag {
+            return Some(args[i + 1].clone());
+        }
+        i += 1;
+    }
+    None
+}
+
+fn print_usage() {
+    eprintln!(
+        "chronocoin-node (experimental, unaudited testnet prototype)\n\n\
+         Usage:\n\
+           chronocoin-node status --data-dir <DIR>\n\
+           chronocoin-node mine   --data-dir <DIR> --miner <ADDR> [--count <N>]\n\
+           chronocoin-node keygen --version <1|2>"
+    );
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 {
+        print_usage();
+        std::process::exit(1);
+    }
+    let cmd = args[1].as_str();
+    let rest = &args[2..];
+
+    match cmd {
+        "status" => {
+            let data_dir = flag_value(rest, "--data-dir").unwrap_or_else(|| "./rs_data".into());
+            let store = BlockStore::open(&data_dir).expect("open BlockStore");
+            let mut rx =
+                RandomXLight::load(DEFAULT_RANDOMX_SEED_KEY).expect("load native librandomx");
+            let mldsa = MlDsa65::load().ok();
+            let base = ChainState::testnet(TESTNET_HALVING_INTERVAL, TESTNET_RANDOMX_SEED_INTERVAL);
+            let chain =
+                load_or_init_chain(&store, base, now_utc(), &mut rx, mldsa.as_ref()).expect("load chain");
+            println!("chain_id:      {}", chain.chain_id);
+            println!("height:        {}", chain.height());
+            println!("tip_hash:      {}", hex::encode(chain.tip_hash()));
+            println!("total_work:    {}", chain.total_work);
+            println!("total_issued:  {} base units", chain.total_issued);
+            println!("accounts:      {}", chain.balances.len());
+            println!("data_file:     {}", store.path().display());
+        }
+        "mine" => {
+            let data_dir = flag_value(rest, "--data-dir").unwrap_or_else(|| "./rs_data".into());
+            let miner = flag_value(rest, "--miner").unwrap_or_else(|| {
+                eprintln!("--miner <ADDR> is required");
+                std::process::exit(1);
+            });
+            if verify_address(&miner).is_none() {
+                eprintln!("invalid miner address checksum: {miner}");
+                std::process::exit(1);
+            }
+            let count: u64 = flag_value(rest, "--count")
+                .map(|s| s.parse().expect("invalid --count"))
+                .unwrap_or(1)
+                .clamp(1, 20);
+
+            let store = BlockStore::open(&data_dir).expect("open BlockStore");
+            let mut rx =
+                RandomXLight::load(DEFAULT_RANDOMX_SEED_KEY).expect("load native librandomx");
+            let mldsa = MlDsa65::load().ok();
+            let base = ChainState::testnet(TESTNET_HALVING_INTERVAL, TESTNET_RANDOMX_SEED_INTERVAL);
+            let mut chain =
+                load_or_init_chain(&store, base, now_utc(), &mut rx, mldsa.as_ref()).expect("load chain");
+
+            for _ in 0..count {
+                let prev_ts = chain.blocks.last().unwrap().header.timestamp;
+                let ts = now_utc().max(prev_ts + 1);
+                let block = chain
+                    .mine_next_block(&miner, vec![], ts, &mut rx)
+                    .expect("mine block");
+                let h = chain
+                    .add_block(block.clone(), ts, &mut rx, mldsa.as_ref())
+                    .expect("validate mined block");
+                store.append_block(&block).expect("persist block");
+                println!(
+                    "mined height={} hash={} total_work={}",
+                    chain.height(),
+                    hex::encode(h),
+                    chain.total_work
+                );
+            }
+            let bal = chain.balances.get(&miner).copied().unwrap_or(0);
+            println!("miner_balance: {} base units", bal);
+        }
+        "keygen" => {
+            let ver: u8 = flag_value(rest, "--version")
+                .map(|s| s.parse().expect("invalid --version"))
+                .unwrap_or(2);
+            match ver {
+                1 => {
+                    let mut seed = [0u8; 32];
+                    let rc = unsafe {
+                        libc::getentropy(seed.as_mut_ptr() as *mut libc::c_void, seed.len())
+                    };
+                    assert_eq!(rc, 0, "OS entropy failed");
+                    let sk = SigningKey::from_bytes((&seed).into()).expect("valid secp256k1 key");
+                    let pt = sk.verifying_key().to_encoded_point(false);
+                    let spki = encode_secp256k1_spki_der(pt.as_bytes()).unwrap();
+                    let addr = encode_address(1, &spki);
+                    println!("sig_version:   1 (ECDSA secp256k1)");
+                    println!("address:       {addr}");
+                    println!("public_key:    {}", hex::encode(&spki));
+                    println!("secret_key:    {}", hex::encode(seed));
+                    eprintln!("WARNING: Store secret_key securely. Never commit or share it.");
+                }
+                2 => {
+                    let mldsa = MlDsa65::load().expect("load native liboqs");
+                    let (pk, sk) = mldsa.keypair().expect("ML-DSA-65 keypair");
+                    let addr = encode_address(2, &pk);
+                    println!("sig_version:   2 (ML-DSA-65 / NIST FIPS 204)");
+                    println!("address:       {addr}");
+                    println!("public_key_bytes: {}", pk.len());
+                    println!("secret_key_bytes: {}", sk.len());
+                    println!("public_key:    {}", hex::encode(&pk));
+                    println!("secret_key:    {}", hex::encode(&sk));
+                    eprintln!("WARNING: Store secret_key securely. Never commit or share it.");
+                }
+                other => {
+                    eprintln!("unsupported --version {other} (use 1 or 2)");
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => {
+            print_usage();
+            std::process::exit(1);
+        }
+    }
+}
