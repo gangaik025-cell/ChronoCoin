@@ -1,0 +1,124 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chronocoin_core::chain::{tx_signing_bytes, ChainState};
+use chronocoin_core::constants::{
+    COIN, DEFAULT_MIN_FEE, DEFAULT_RANDOMX_SEED_KEY, DEFAULT_TARGET_BLOCK_TIME_SEC,
+    TESTNET_CHAIN_ID, TESTNET_HALVING_INTERVAL,
+};
+use chronocoin_core::crypto::encode_address;
+use chronocoin_core::native::{MlDsa65, RandomXLight};
+use chronocoin_core::p2p::{P2pNode, BAN_THRESHOLD};
+use chronocoin_core::storage::{load_or_init_chain, BlockStore};
+use chronocoin_core::wire::{TxType, TxV1};
+
+fn temp_dir(label: &str) -> std::path::PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("chronocoin_p2p_{label}_{nanos}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn binary_tcp_p2p_syncs_mldsa65_blocks_and_rejects_foreign_chain() {
+    let mut rx = RandomXLight::load(DEFAULT_RANDOMX_SEED_KEY)
+        .expect("load ../localchain/native/librandomx.dylib");
+    let mldsa = MlDsa65::load().expect("load ../localchain/native/liboqs.dylib");
+    let now_utc = 1_700_000_200;
+
+    // Set up Node A (mines height 2 with an ML-DSA-65 v2 -> v1 transfer).
+    let dir_a = temp_dir("node_a");
+    let store_a = BlockStore::open(&dir_a).unwrap();
+    let chain_a = load_or_init_chain(
+        &store_a,
+        ChainState::testnet(TESTNET_HALVING_INTERVAL, 2),
+        now_utc,
+        &mut rx,
+        Some(&mldsa),
+    )
+    .unwrap();
+    let node_a = P2pNode::new(chain_a, store_a);
+    let addr_a = node_a.spawn_server("127.0.0.1:0").expect("start node A");
+
+    let (v2_pk, v2_sk) = mldsa.keypair().unwrap();
+    let v2_addr = encode_address(2, &v2_pk);
+    let v1_recipient = encode_address(1, &[0x33; 56]);
+
+    {
+        let mut c = node_a.chain.lock().unwrap();
+        let b1 = c.mine_next_block(&v2_addr, vec![], 1_700_000_005, &mut rx).unwrap();
+        c.add_block(b1.clone(), now_utc, &mut rx, Some(&mldsa)).unwrap();
+        node_a.store.append_block(&b1).unwrap();
+
+        let mut tx = TxV1 {
+            chain_id: TESTNET_CHAIN_ID.to_string(),
+            tx_type: TxType::Transfer,
+            sig_version: 2,
+            sender: v2_addr.clone(),
+            recipient: v1_recipient.clone(),
+            amount: 7 * COIN,
+            fee: DEFAULT_MIN_FEE,
+            nonce: 0,
+            public_key: v2_pk,
+            signature: vec![],
+            payload_bytes: vec![],
+        };
+        tx.signature = mldsa.sign(&tx_signing_bytes(&tx).unwrap(), &v2_sk).unwrap();
+        let b2 = c.mine_next_block(&v2_addr, vec![tx], 1_700_000_010, &mut rx).unwrap();
+        c.add_block(b2.clone(), now_utc, &mut rx, Some(&mldsa)).unwrap();
+        node_a.store.append_block(&b2).unwrap();
+    }
+
+    // Node B connects over CC01 binary TCP and syncs from genesis to height 2.
+    let dir_b = temp_dir("node_b");
+    let store_b = BlockStore::open(&dir_b).unwrap();
+    let chain_b = load_or_init_chain(
+        &store_b,
+        ChainState::testnet(TESTNET_HALVING_INTERVAL, 2),
+        now_utc,
+        &mut rx,
+        Some(&mldsa),
+    )
+    .unwrap();
+    let node_b = P2pNode::new(chain_b, store_b);
+
+    let synced = node_b
+        .sync_from_peer(&addr_a, now_utc, &mut rx, Some(&mldsa))
+        .expect("node B sync from node A");
+    assert_eq!(synced, 2);
+
+    let (ha, ta, wa, bal_a) = {
+        let c = node_a.chain.lock().unwrap();
+        (c.height(), c.tip_hash(), c.total_work, c.balances.get(&v1_recipient).copied())
+    };
+    let (hb, tb, wb, bal_b) = {
+        let c = node_b.chain.lock().unwrap();
+        (c.height(), c.tip_hash(), c.total_work, c.balances.get(&v1_recipient).copied())
+    };
+    assert_eq!((hb, tb, wb, bal_b), (ha, ta, wa, bal_a));
+    assert_eq!(bal_b, Some(7 * COIN));
+
+    // Foreign-chain Node C must be rejected and banned during Hello handshake.
+    let dir_c = temp_dir("node_c");
+    let store_c = BlockStore::open(&dir_c).unwrap();
+    let foreign = ChainState::new(
+        "foreign-chain-v99",
+        TESTNET_HALVING_INTERVAL,
+        2,
+        DEFAULT_TARGET_BLOCK_TIME_SEC,
+        DEFAULT_MIN_FEE,
+    );
+    let node_c = P2pNode::new(foreign, store_c);
+    assert!(node_c
+        .sync_from_peer(&addr_a, now_utc, &mut rx, Some(&mldsa))
+        .is_err());
+    assert!(
+        *node_c.scores.lock().unwrap().get(&addr_a).unwrap_or(&0) >= BAN_THRESHOLD
+    );
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+    let _ = std::fs::remove_dir_all(&dir_c);
+}
