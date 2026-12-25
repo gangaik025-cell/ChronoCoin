@@ -28,7 +28,7 @@
 
 ## Phase 4 — Long-Running Public Adversarial Testnet *(Not Started)*
 - [ ] Deploy public testnet across independent operators, ISPs, and jurisdictions (zero real-world value).
-- [ ] Run continuous fuzzing on every parser (block, tx, P2P frame, DER/SPKI, ML-DSA-65) and differential Python-vs-Rust tests.
+- [ ] Run continuous fuzzing (`cargo-fuzz`/libFuzzer CI) on every parser and differential Python-vs-Rust tests *(deterministic zero-dep adversarial fuzz harness added in `chronocoin-rs/tests/fuzz_parsers.rs` covering 2,000+ random, all-`0xff`, prefix-truncated, and bit-flipped inputs across every parser)*.
 - [ ] Execute live attack drills: network partitions/reorgs, height-20+ RandomX epoch transitions, ML-DSA-65 spam floods, clock-skew nodes, and Sybil/eclipse probes.
 - [ ] Publish and run an open bug bounty; log every issue found and fixed.
 
