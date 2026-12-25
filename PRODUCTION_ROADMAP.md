@@ -24,7 +24,7 @@
 - [x] Implement pure-stdlib atomic binary block log (`blocks.bin`) with `sha256d` checksums, torn crash-tail truncation, `fsync`, and atomic `rename` on reorg (`chronocoin-rs/src/storage.rs`).
 - [ ] Upgrade to an indexed state database (e.g., RocksDB / LMDB) with fast O(1) account lookups and reorg rollback.
 - [x] Implement mempool eviction, minimum relay fee rate, per-sender cap, and PQC-aware byte weight accounting (`chronocoin-rs/src/mempool.rs`).
-- [ ] Build deterministic seed-phrase recovery (HD derivation for `v1` and `v2`) and reproducible, signed release builds.
+- [x] Add deterministic HD seed-phrase derivation (`chronocoin-rs/src/wallet.rs`: RFC 2104 HMAC-SHA256, PBKDF2 2,048-round stretching, full `v1` `secp256k1` keys + `v2` ML-DSA-65 `ξ` seed material) *(BIP-39 wordlist, seeded `ML-DSA-65 KeyGen_internal(ξ)`, and reproducible signed release builds still pending)*.
 
 ## Phase 4 — Long-Running Public Adversarial Testnet *(Not Started)*
 - [ ] Deploy public testnet across independent operators, ISPs, and jurisdictions (zero real-world value).

@@ -15,4 +15,5 @@ pub mod mempool;
 pub mod native;
 pub mod p2p;
 pub mod storage;
+pub mod wallet;
 pub mod wire;
