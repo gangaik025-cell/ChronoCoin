@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ChronoCoin: peer-to-peer electronic-cash testnet</title>
-<meta name="description" content="ChronoCoin is a peer-to-peer electronic-cash testnet built on RandomX proof of work and upgradeable signatures, including post-quantum ML-DSA-65.">
+<meta name="description" content="ChronoCoin is an experimental, unaudited peer-to-peer electronic-cash testnet built on RandomX proof of work and upgradeable signatures, including post-quantum ML-DSA-65.">
 <meta name="theme-color" content="#ffffff">
 <link rel="icon" href="assets/favicon.png" type="image/png">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
@@ -21,7 +21,7 @@
 <main id="main">
 <div class="hero2"><div class="wrap">
 <h1>Peer-to-peer electronic cash, built to evolve.</h1>
-<p class="sub">A public-source testnet where anyone can inspect the code and verify the chain, mined with RandomX and signed with upgradeable cryptography, including post-quantum ML-DSA-65.</p>
+<p class="sub">An experimental, public-source testnet with a Python prototype and a Rust node core (<code>chronocoin-rs</code>), mined with RandomX and signed with upgradeable cryptography, including post-quantum ML-DSA-65.</p>
 <div class="btns">
 <a class="btn primary" href="downloads/ChronoCoin-Whitepaper-v0.3.docx" download>Download the whitepaper (.docx)</a>
 <a class="btn" href="https://github.com/gangaik025-cell/ChronoCoin">View source code</a>
@@ -50,7 +50,7 @@
 </div>
 </div></section>
 
-<section class="alt" aria-labelledby="status"><div class="wrap"><h2 id="status">Inside the testnet</h2><p>What the current ChronoCoin testnet includes.</p><div class="grid"><div class="card"><h3>Open verification</h3><p>Every node keeps and checks the same public chain, and the code is open for anyone to inspect.</p></div><div class="card"><h3>RandomX mining</h3><p>Proof of work designed to run well on ordinary CPUs.</p></div><div class="card"><h3>Versioned signatures</h3><p>ECDSA secp256k1 plus post-quantum ML-DSA-65 (NIST FIPS 204), with room for more versions.</p></div><div class="card"><h3>On-chain governance</h3><p>A governance mechanism built into the chain, currently in testing.</p></div><div class="card"><h3>Lightweight node</h3><p>A Python node with SQLite storage and HTTPS peer communication.</p></div><div class="card"><h3>Capped supply</h3><p>A 21,000,000 coin supply cap.</p></div></div></div></section>
+<section class="alt" aria-labelledby="status"><div class="wrap"><h2 id="status">Inside the testnet</h2><p>What the current ChronoCoin repository includes across its Python prototype and Rust node core.</p><div class="grid"><div class="card"><h3>Rust node core</h3><p><code>chronocoin-rs</code> implements consensus validation, <code>BlockUndo</code> rollback, atomic <code>blocks.bin</code> + <code>state.bin</code> storage, and 39 passing tests on macOS arm64.</p></div><div class="card"><h3>Binary TCP P2P</h3><p><code>CC01</code> framing with header-first IBD, compact block relay, peer gossip, subnet caps, exponential backoff, and DNS seed resolution logic.</p></div><div class="card"><h3>RandomX mining</h3><p>Light-mode CPU proof of work with deterministic epoch seed rotation (20-block testnet epochs; 2,048-block mainnet target).</p></div><div class="card"><h3>Versioned signatures</h3><p>Pure-Rust ECDSA secp256k1 low-S plus native <code>liboqs</code> ML-DSA-65 (NIST FIPS 204), with room for future signature versions.</p></div><div class="card"><h3>BIP-39 wallet CLI</h3><p>Canonical 2,048-word English wordlist validation, mnemonic generation, and deterministic <code>v1</code> key derivation (<code>v2</code> seed material pending seeded <code>KeyGen_internal</code>).</p></div><div class="card"><h3>Capped supply &amp; fixed rules</h3><p>A 21,000,000 coin cap and fixed consensus parameters in code for planned mainnet (no coin-weighted parameter voting).</p></div></div></div></section>
 
 <section id="how" aria-labelledby="how-h"><div class="wrap">
 <h2 id="how-h">How it works</h2>
@@ -59,7 +59,7 @@
 <div class="card"><h3>Transactions</h3><p>A transaction says "move these coins to this address". The sender signs it with a private key, and anyone can check the signature against the public key without learning the private key.</p></div>
 <div class="card"><h3>Blocks</h3><p>Transactions are bundled into blocks. Each block contains the fingerprint (hash) of the block before it, so changing old history would change every block after it.</p></div>
 <div class="card"><h3>Proof of work</h3><p>To add a block, a miner must find a number that makes the block's hash small enough. That takes many guesses but is quick for others to check.</p></div>
-<div class="card"><h3>Nodes</h3><p>A node is a program that stores the chain, checks every rule, and shares blocks with its peers over HTTPS. Nodes that follow the same rules end up verifying the same public chain.</p></div>
+<div class="card"><h3>Nodes</h3><p>A node stores the chain, checks every rule, and shares blocks with peers. The Python prototype uses HTTPS; the Rust core uses the canonical <code>CC01</code> binary TCP protocol.</p></div>
 </div>
 <p style="margin-top:1.5rem">The testnet mines with <strong>RandomX</strong>, an algorithm designed to run well on ordinary CPUs.</p>
 </div></section>
@@ -68,34 +68,34 @@
 <h2 id="crypto-h">Cryptography</h2>
 <p>Every transaction carries a signature, and each signature has a version number. This lets the network support more than one signature scheme at once.</p>
 <div class="grid">
-<div class="card"><h3>ECDSA (secp256k1)</h3><p>The widely used classic scheme. Short keys and signatures, with decades of real-world use. A large enough quantum computer could break it in theory.</p></div>
-<div class="card"><h3>ML-DSA-65</h3><p>A newer post-quantum signature scheme standardized by NIST as FIPS 204. Keys and signatures are much larger. Support in ChronoCoin is in testing.</p></div>
+<div class="card"><h3>ECDSA (secp256k1)</h3><p>The widely used classic scheme with canonical low-S enforcement. Short keys and signatures, with decades of real-world use. A large enough quantum computer could break it in theory.</p></div>
+<div class="card"><h3>ML-DSA-65</h3><p>A post-quantum signature scheme standardized by NIST as FIPS 204. Keys and signatures are much larger (1,952 B pubkey, up to 3,309 B sig). Seeded deterministic keygen is not yet exported by the linked <code>liboqs</code>.</p></div>
 </div>
-<p class="note" style="margin-top:1.5rem">Signature versioning lets the network adopt stronger schemes as standards mature. Post-quantum support is in testing, and protecting a whole network involves more than signatures.</p>
+<p class="note" style="margin-top:1.5rem">Signature versioning lets the network adopt stronger schemes as standards mature. Post-quantum support is experimental and unaudited, and protecting a whole network involves more than signatures.</p>
 <p>The testnet rotates its RandomX seed deterministically every 20 blocks (with 2,048-block epochs planned for mainnet).</p>
 </div></section>
 
 <section id="specs" aria-labelledby="specs-h"><div class="wrap">
 <h2 id="specs-h">Current testnet specifications</h2>
-<p>The left column is what the testnet runs today. The right column shows mainnet targets, which are planned and not yet implemented.</p>
+<p>The left column is what runs in the repository today. The right column shows mainnet targets, which are planned and not yet launched.</p>
 <div class="cols">
 <div class="live"><span class="tag">Current testnet</span>
-<div class="tablebox"><table><caption>Running today (v0.3-testnet)</caption>
+<div class="tablebox"><table><caption>Running today (v0.3-testnet &amp; chronocoin-rs)</caption>
 <tr><th scope="row">Supply cap</th><td>21,000,000 coins</td></tr>
 <tr><th scope="row">Proof of work</th><td>RandomX light mode, 20-block epoch seed rotation</td></tr>
-<tr><th scope="row">Signatures</th><td>ECDSA secp256k1 and ML-DSA-65 (versioned)</td></tr>
+<tr><th scope="row">Signatures</th><td>ECDSA secp256k1 low-S and ML-DSA-65 (versioned)</td></tr>
 <tr><th scope="row">Halving interval</th><td>210 blocks (compressed, for testing)</td></tr>
-<tr><th scope="row">Networking</th><td>HTTPS peers, <code>GET /peers</code> discovery, background auto-sync</td></tr>
-<tr><th scope="row">Governance</th><td>On-chain, in testing</td></tr>
-<tr><th scope="row">Node</th><td>Python prototype, SQLite storage (trialed on 3 laptops)</td></tr>
+<tr><th scope="row">Networking</th><td>Python HTTPS (3-laptop LAN trial) &amp; Rust <code>CC01</code> TCP (loopback tested)</td></tr>
+<tr><th scope="row">Storage</th><td>SQLite WAL (Python); atomic <code>blocks.bin</code> + <code>state.bin</code> (Rust)</td></tr>
+<tr><th scope="row">Governance</th><td>Test-only on testnet (no mainnet parameter voting)</td></tr>
 </table></div></div>
 <div class="planned"><span class="tag">Planned for mainnet</span>
-<div class="tablebox"><table><caption>Mainnet targets</caption>
+<div class="tablebox"><table><caption>Mainnet targets (localchain-mainnet-v1)</caption>
 <tr><th scope="row">Supply cap</th><td>21,000,000 coins</td></tr>
 <tr><th scope="row">Proof of work</th><td>RandomX, 2,048-block epoch seed rotation</td></tr>
 <tr><th scope="row">Halving interval</th><td>210,000 blocks</td></tr>
-<tr><th scope="row">Wire &amp; node</th><td>Canonical binary wire codec and Rust node core</td></tr>
-<tr><th scope="row">Security review</th><td>Public adversarial testnet and independent audit</td></tr>
+<tr><th scope="row">Governance</th><td>Fixed consensus parameters in code</td></tr>
+<tr><th scope="row">Security review</th><td>Public adversarial testnet, fuzzing &amp; independent audit</td></tr>
 <tr><th scope="row">Mainnet</th><td>Not yet launched; subject to review</td></tr>
 </table></div></div>
 </div>
@@ -104,9 +104,9 @@
 <section class="alt" id="roadmap" aria-labelledby="road-h"><div class="wrap">
 <h2 id="road-h">Roadmap</h2>
 <ol class="road">
-<li class="done"><h3>Completed</h3><ul><li>Python prototype with SQLite storage and strict RFC 5280 TLS certificates</li><li>RandomX proof of work with deterministic epoch seed rotation (20-block testnet epochs)</li><li>Versioned ECDSA secp256k1 and ML-DSA-65 (FIPS 204) signatures</li><li>HTTPS peer communication, async broadcast, <code>GET /peers</code> discovery, and auto-sync</li><li>Windows build script (<code>build_native.ps1</code>) and authenticated HTTPS CLI</li><li>3-laptop private-LAN trial passed (macOS arm64 &harr; 2&times; Windows WSL2 x86_64)</li><li>Formal protocol spec (<code>SPEC.md</code>) and production roadmap (<code>PRODUCTION_ROADMAP.md</code>)</li></ul></li>
-<li class="next"><h3>Next</h3><ul><li>Canonical binary wire codec and cross-language test vectors</li><li>Production node core in Rust verified against the protocol spec</li><li>Expanded multi-node adversarial testing</li></ul></li>
-<li><h3>Later</h3><ul><li>Sustained public testnet with real peer discovery and NAT traversal</li><li>Independent third-party security and cryptography audit</li><li>Any decision about a mainnet launch</li></ul></li>
+<li class="done"><h3>Completed</h3><ul><li>Python v0.3 prototype with SQLite WAL, strict RFC 5280 TLS, and 3-laptop private-LAN trial</li><li>Formal protocol spec (<code>SPEC.md</code>) and fixed-parameter mainnet governance decision</li><li>Canonical <code>CC01</code> binary wire codec and positive/negative cross-language test vectors</li><li>Rust core (<code>chronocoin-rs</code>): consensus-only RandomX, <code>k256</code> low-S, native <code>liboqs</code> ML-DSA-65, <code>BlockUndo</code> rollback, atomic <code>blocks.bin</code> + <code>state.bin</code> snapshots</li><li>Hardened binary TCP P2P: header-first IBD, compact block relay, subnet bucketing, backoff &amp; DNS seed resolver</li><li>Official BIP-39 English wordlist validator/encoder, <code>wallet</code> CLI subcommands, and parser fuzz harness (39/39 tests passing on macOS arm64)</li></ul></li>
+<li class="next"><h3>Next</h3><ul><li>Verify cross-platform Rust builds and multi-machine LAN sync across separate machines</li><li>Integrate seeded <code>ML-DSA-65 KeyGen_internal(&xi;)</code> for deterministic post-quantum wallets</li><li>Confirm green GitHub Actions CI across Linux and macOS runners</li></ul></li>
+<li><h3>Later</h3><ul><li>Public adversarial testnet across independent operators, ISPs, and DNS seeds</li><li>Open bug bounty and live partition/spam/clock-skew attack drills</li><li>Independent third-party security and cryptography audit before any mainnet launch</li></ul></li>
 </ol>
 
 </div></section>
