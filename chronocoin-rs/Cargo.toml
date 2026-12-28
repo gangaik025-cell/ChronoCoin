@@ -6,6 +6,7 @@ license = "MIT"
 description = "ChronoCoin protocol constants, canonical CC01 binary wire codec, native crypto bindings, and consensus tests (experimental, unaudited)"
 
 [dependencies]
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65"] }
 hex = "0.4"
 k256 = { version = "0.13", features = ["ecdsa", "sha256"] }
 libc = "0.2"

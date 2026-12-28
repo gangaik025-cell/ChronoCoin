@@ -4,17 +4,18 @@
 //! Uses RFC 2104 HMAC-SHA256, RFC 2898 PBKDF2-HMAC-SHA256 (2,048 rounds, matching BIP-39 stretching),
 //! and the embedded canonical 2,048-word BIP-39 English wordlist with zero extra dependencies.
 //!
-//! NOTE (honest limit):
-//! - `v1` (`secp256k1`) produces a full deterministic signing key, SPKI DER pubkey, and `lc1v1_` address.
-//! - `v2` (`ML-DSA-65`) currently derives deterministic 32-byte keygen seed material (`ξ`) only,
-//!   because the linked `liboqs` (`OQS_SIG_keypair` / `OQS_SIG_ml_dsa_65_keypair`) is RNG-based and
-//!   does not export a seeded `KeyGen_internal(ξ)` or `OQS_SIG_keypair_derand` symbol
-//!   (verified via `nm -gU localchain/native/liboqs.dylib`).
-//!   A future seeded `KeyGen_internal(ξ)` binding (e.g., pure-Rust FIPS 204 `ml-dsa` crate or
-//!   upstream C wrapper) can consume `derive_v2_key_seed` directly.
+//! NOTE:
+//! - `v1` (`secp256k1`) produces a deterministic signing key, SPKI DER pubkey, and `lc1v1_` address.
+//! - `v2` (`ML-DSA-65` / NIST FIPS 204) derives a deterministic 32-byte seed `ξ` and expands the
+//!   full 1,952B public key, 4,032B secret key, and `lc1v2_` address via pure-Rust
+//!   `fips204::ml_dsa_65::KG::keygen_from_seed` (`ML-DSA.KeyGen_internal(ξ)`).
+//!   (The `fips204` crate is experimental and not independently audited; cross-checked against
+//!   native `liboqs` verification in unit tests.)
 
 use std::sync::OnceLock;
 
+use fips204::ml_dsa_65;
+use fips204::traits::{KeyGen, SerDes};
 use k256::ecdsa::SigningKey;
 use sha2::{Digest, Sha256};
 
@@ -236,6 +237,19 @@ pub fn derive_v1_account(
 /// Deterministically derive 32-byte ML-DSA-65 (`sig_version=2`) keygen seed material (`ξ`).
 pub fn derive_v2_key_seed(master_seed: &[u8; 32], account: u32, index: u32) -> [u8; 32] {
     derive_child_seed(master_seed, 2, account, index)
+}
+
+/// Deterministically derive a full `v2` (NIST FIPS 204 **ML-DSA-65**) keypair and `lc1v2_` address
+/// via `ML-DSA.KeyGen_internal(ξ)` using the pure-Rust `fips204` crate.
+///
+/// Returns `(public_key_1952b, secret_key_4032b, address)`.
+pub fn derive_v2_account(master_seed: &[u8; 32], account: u32, index: u32) -> (Vec<u8>, Vec<u8>, String) {
+    let xi = derive_v2_key_seed(master_seed, account, index);
+    let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&xi);
+    let pk_bytes = pk.into_bytes().to_vec();
+    let sk_bytes = sk.into_bytes().to_vec();
+    let addr = encode_address(2, &pk_bytes);
+    (pk_bytes, sk_bytes, addr)
 }
 
 // ---------------------------------------------------------------------------
@@ -690,5 +704,46 @@ mod tests {
         let enc_v2 = encrypt_keystore(&entry_v2, "pqc-test-pass", &salt, &nonce, 1_000).unwrap();
         let dec_v2 = decrypt_keystore(&enc_v2, "pqc-test-pass").unwrap();
         assert_eq!(dec_v2, entry_v2);
+    }
+
+    #[test]
+    fn derived_v2_mldsa65_is_deterministic_and_liboqs_compatible() {
+        use fips204::traits::{Signer as PqSigner, Verifier as PqVerifier};
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let seed = seed_from_bip39_mnemonic(mnemonic, "").unwrap();
+        let (pk1, sk1, addr1) = derive_v2_account(&seed, 0, 0);
+        let (pk2, sk2, addr2) = derive_v2_account(&seed, 0, 0);
+        let (_, _, addr_idx1) = derive_v2_account(&seed, 0, 1);
+
+        assert_eq!(pk1.len(), crate::constants::ML_DSA_65_PK_BYTES);
+        assert_eq!(sk1.len(), crate::constants::ML_DSA_65_SK_BYTES);
+        assert_eq!(pk1, pk2);
+        assert_eq!(sk1, sk2);
+        assert_eq!(addr1, addr2);
+        assert!(addr1.starts_with("lc1v2_"));
+        assert_ne!(addr1, addr_idx1);
+
+        // Pure-Rust fips204 sign + verify roundtrip
+        let sk_arr: [u8; crate::constants::ML_DSA_65_SK_BYTES] = sk1.clone().try_into().unwrap();
+        let pk_arr: [u8; crate::constants::ML_DSA_65_PK_BYTES] = pk1.clone().try_into().unwrap();
+        let pq_sk = ml_dsa_65::PrivateKey::try_from_bytes(sk_arr).unwrap();
+        let pq_pk = ml_dsa_65::PublicKey::try_from_bytes(pk_arr).unwrap();
+        let msg = b"chronocoin-seeded-mldsa65-parity";
+        let sig = pq_sk.try_sign_with_seed(&[0u8; 32], msg, &[]).unwrap();
+        assert!(pq_pk.verify(msg, &sig, &[]));
+
+        // Cross-implementation parity against linked liboqs when present
+        if let Ok(oqs) = crate::native::MlDsa65::load() {
+            assert!(
+                oqs.verify(&pk1, msg, &sig).is_ok(),
+                "liboqs failed to verify signature from fips204 seeded key"
+            );
+            let oqs_sig = oqs.sign(msg, &sk1).expect("liboqs sign with fips204 seeded sk");
+            let oqs_sig_arr: [u8; 3309] = oqs_sig.try_into().unwrap();
+            assert!(
+                pq_pk.verify(msg, &oqs_sig_arr, &[]),
+                "fips204 failed to verify signature produced by liboqs using seeded sk"
+            );
+        }
     }
 }
