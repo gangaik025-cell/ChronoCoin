@@ -1,13 +1,19 @@
-//! Deterministic HD seed-phrase derivation for ChronoCoin (`v1` secp256k1 & `v2` ML-DSA-65 seed material).
+//! Deterministic HD seed-phrase derivation and BIP-39 English mnemonic validation for ChronoCoin
+//! (`v1` secp256k1 & `v2` ML-DSA-65 seed material).
 //!
-//! Uses RFC 2104 HMAC-SHA256 and RFC 2898 PBKDF2-HMAC-SHA256 (2,048 rounds, matching BIP-39 stretching)
-//! with zero extra dependencies.
+//! Uses RFC 2104 HMAC-SHA256, RFC 2898 PBKDF2-HMAC-SHA256 (2,048 rounds, matching BIP-39 stretching),
+//! and the embedded canonical 2,048-word BIP-39 English wordlist with zero extra dependencies.
 //!
 //! NOTE (honest limit):
 //! - `v1` (`secp256k1`) produces a full deterministic signing key, SPKI DER pubkey, and `lc1v1_` address.
 //! - `v2` (`ML-DSA-65`) currently derives deterministic 32-byte keygen seed material (`ξ`) only,
-//!   because standard `liboqs` `OQS_SIG_keypair` draws from OS RNG rather than a caller seed.
-//!   A future seeded `KeyGen_internal(ξ)` binding can consume `derive_v2_key_seed` directly.
+//!   because the linked `liboqs` (`OQS_SIG_keypair` / `OQS_SIG_ml_dsa_65_keypair`) is RNG-based and
+//!   does not export a seeded `KeyGen_internal(ξ)` or `OQS_SIG_keypair_derand` symbol
+//!   (verified via `nm -gU localchain/native/liboqs.dylib`).
+//!   A future seeded `KeyGen_internal(ξ)` binding (e.g., pure-Rust FIPS 204 `ml-dsa` crate or
+//!   upstream C wrapper) can consume `derive_v2_key_seed` directly.
+
+use std::sync::OnceLock;
 
 use k256::ecdsa::SigningKey;
 use sha2::{Digest, Sha256};
@@ -15,6 +21,102 @@ use sha2::{Digest, Sha256};
 use crate::crypto::encode_address;
 
 pub const DEFAULT_SEED_ITERATIONS: u32 = 2_048;
+
+const BIP39_ENGLISH_RAW: &str = include_str!("bip39_english.txt");
+
+fn bip39_wordlist() -> &'static Vec<&'static str> {
+    static WORDS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    WORDS.get_or_init(|| BIP39_ENGLISH_RAW.lines().collect())
+}
+
+fn bip39_word_index(word: &str) -> Option<u16> {
+    bip39_wordlist()
+        .binary_search(&word)
+        .ok()
+        .and_then(|i| u16::try_from(i).ok())
+}
+
+/// Validate a 12/15/18/21/24-word BIP-39 English mnemonic (wordlist membership + SHA-256 checksum)
+/// and return the decoded entropy bytes (16/20/24/28/32 bytes).
+pub fn validate_bip39_mnemonic(phrase: &str) -> Result<Vec<u8>, &'static str> {
+    let words: Vec<String> = phrase
+        .split_whitespace()
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    let n = words.len();
+    if !matches!(n, 12 | 15 | 18 | 21 | 24) {
+        return Err("invalid BIP-39 word count (expected 12, 15, 18, 21, or 24)");
+    }
+
+    let total_bits = n * 11;
+    let checksum_bits = n / 3;
+    let entropy_bits = total_bits - checksum_bits;
+    let entropy_len = entropy_bits / 8;
+
+    let mut bits = Vec::with_capacity(total_bits);
+    for word in &words {
+        let idx = bip39_word_index(word).ok_or("unknown BIP-39 word")?;
+        for shift in (0..11).rev() {
+            bits.push(((idx >> shift) & 1) as u8);
+        }
+    }
+
+    let mut entropy = vec![0u8; entropy_len];
+    for (i, bit) in bits[..entropy_bits].iter().enumerate() {
+        entropy[i / 8] |= bit << (7 - (i % 8));
+    }
+
+    let hash = sha256(&entropy);
+    let expected_cs = hash[0] >> (8 - checksum_bits);
+    let mut got_cs: u8 = 0;
+    for &bit in &bits[entropy_bits..] {
+        got_cs = (got_cs << 1) | bit;
+    }
+    if got_cs != expected_cs {
+        return Err("invalid BIP-39 checksum");
+    }
+
+    Ok(entropy)
+}
+
+/// Encode 16/20/24/28/32 bytes of entropy into a canonical BIP-39 English mnemonic phrase.
+pub fn entropy_to_bip39_mnemonic(entropy: &[u8]) -> Result<String, &'static str> {
+    let entropy_len = entropy.len();
+    if !matches!(entropy_len, 16 | 20 | 24 | 28 | 32) {
+        return Err("invalid BIP-39 entropy length (expected 16, 20, 24, 28, or 32 bytes)");
+    }
+
+    let entropy_bits = entropy_len * 8;
+    let checksum_bits = entropy_bits / 32;
+    let hash = sha256(entropy);
+
+    let mut bits = Vec::with_capacity(entropy_bits + checksum_bits);
+    for &byte in entropy {
+        for shift in (0..8).rev() {
+            bits.push((byte >> shift) & 1);
+        }
+    }
+    for shift in (8 - checksum_bits..8).rev() {
+        bits.push((hash[0] >> shift) & 1);
+    }
+
+    let list = bip39_wordlist();
+    let mut words = Vec::with_capacity(bits.len() / 11);
+    for chunk in bits.chunks_exact(11) {
+        let mut idx: usize = 0;
+        for &bit in chunk {
+            idx = (idx << 1) | (bit as usize);
+        }
+        words.push(list[idx]);
+    }
+    Ok(words.join(" "))
+}
+
+/// Validate a BIP-39 English mnemonic (wordlist + checksum) before deriving the 32-byte master seed.
+pub fn seed_from_bip39_mnemonic(phrase: &str, passphrase: &str) -> Result<[u8; 32], &'static str> {
+    let _entropy = validate_bip39_mnemonic(phrase)?;
+    Ok(seed_from_phrase(phrase, passphrase))
+}
 
 /// Uncompressed secp256k1 SubjectPublicKeyInfo (SPKI) DER prefix (23 bytes + 65-byte point = 88 bytes).
 const SECP256K1_SPKI_UNCOMPRESSED_PREFIX: [u8; 23] = [
@@ -188,5 +290,63 @@ mod tests {
         let low_s_sig = sig.normalize_s().unwrap_or(sig);
         let der = low_s_sig.to_der();
         assert!(verify_ecdsa_secp256k1_low_s(&spki, msg, der.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn bip39_wordlist_has_2048_sorted_unique_words() {
+        let list = bip39_wordlist();
+        assert_eq!(list.len(), 2048);
+        assert_eq!(list[0], "abandon");
+        assert_eq!(list[2047], "zoo");
+        for pair in list.windows(2) {
+            assert!(pair[0] < pair[1], "wordlist not strictly sorted at {:?}", pair);
+        }
+    }
+
+    #[test]
+    fn bip39_official_vectors_roundtrip_and_checksum() {
+        // Official BIP-39 test vector: 16 zero bytes
+        let z16 = [0u8; 16];
+        let m12 = entropy_to_bip39_mnemonic(&z16).unwrap();
+        assert_eq!(
+            m12,
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        );
+        assert_eq!(validate_bip39_mnemonic(&m12).unwrap(), z16);
+
+        // Roundtrip all valid BIP-39 entropy sizes (128..=256 bits)
+        for len in [16usize, 20, 24, 28, 32] {
+            let entropy: Vec<u8> = (0..len)
+                .map(|i| (i as u8).wrapping_mul(37).wrapping_add(11))
+                .collect();
+            let phrase = entropy_to_bip39_mnemonic(&entropy).unwrap();
+            let decoded = validate_bip39_mnemonic(&phrase).unwrap();
+            assert_eq!(decoded, entropy);
+        }
+
+        // Invalid length, unknown word, bad checksum
+        assert!(entropy_to_bip39_mnemonic(&[0u8; 15]).is_err());
+        assert!(validate_bip39_mnemonic("abandon abandon abandon").is_err());
+        assert!(validate_bip39_mnemonic(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon notaword"
+        )
+        .is_err());
+        assert!(validate_bip39_mnemonic(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn seed_from_bip39_mnemonic_rejects_invalid_and_accepts_valid() {
+        let valid = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let s1 = seed_from_bip39_mnemonic(valid, "TREZOR").unwrap();
+        let s2 = seed_from_phrase(valid, "TREZOR");
+        assert_eq!(s1, s2);
+        assert!(seed_from_bip39_mnemonic(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+            ""
+        )
+        .is_err());
     }
 }
