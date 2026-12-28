@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   rust-macos-full:
     name: Rust full suite + Python tests (macOS arm64)
@@ -36,9 +40,6 @@ jobs:
         if: steps.cache-native.outputs.cache-hit != 'true'
         run: bash scripts/build_native.sh
 
-      - name: Run Python test suite
-        run: python3 -m unittest discover -s tests -p "test_*.py" -v
-
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -54,6 +55,9 @@ jobs:
       - name: Build release binary
         working-directory: chronocoin-rs
         run: cargo build --release
+
+      - name: Run Python test suite
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
 
   rust-linux-portable:
     name: Rust portable checks (Linux x86_64)
