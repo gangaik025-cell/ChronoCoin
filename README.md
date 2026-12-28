@@ -17,8 +17,8 @@ ChronoCoin currently has two components in this repository:
 2. **Rust Node Core (`chronocoin-rs/`):**
    - Minimal dependencies (`hex`, `k256`, `libc`, `sha2`; `serde_json` for vector tests).
    - **Consensus-only RandomX:** Dynamic `dlopen` FFI to `localchain/native/librandomx.{dylib,so,dll}` (no BLAKE2b fallback in Rust).
-   - **Signatures:** Pure-Rust `k256` ECDSA `secp256k1` low-$s$ (`sig_version = 1`) and dynamic `dlopen` FFI to `localchain/native/liboqs.{dylib,so,dll}` ML-DSA-65 (`sig_version = 2`).
-   - **Verified on macOS arm64:** **39/39** Rust tests passing with zero warnings (`unit`, `chain_engine`, `crypto_parity`, `fuzz_parsers`, `negative_vectors`, `p2p_sync`, `protocol_vectors`, `storage_roundtrip`).
+   - **Signatures:** Pure-Rust `k256` ECDSA `secp256k1` low-$s$ (`sig_version = 1`), pure-Rust `fips204` (`v0.5.2`) for seeded **ML-DSA-65** `KeyGen_internal(ξ)` wallet derivation, and dynamic `dlopen` FFI to `localchain/native/liboqs.{dylib,so,dll}` ML-DSA-65 (`sig_version = 2`).
+   - **Verified on macOS arm64:** **41/41** Rust tests passing (`unit`, `chain_engine`, `crypto_parity`, `fuzz_parsers`, `negative_vectors`, `p2p_sync`, `protocol_vectors`, `storage_roundtrip`), including `CK01` keystore tamper rejection and bidirectional `fips204` ↔ `liboqs` parity.
 
 ## Reproducible Setup (macOS, Linux & Windows)
 
@@ -39,7 +39,7 @@ Both scripts create `.venv`, install `requirements.txt` (`coincurve==21.0.0`), a
 
 - **PoW & PQC Backend Compatibility (Python):** Native RandomX (`randomx-native-light`) and the fallback (`blake2b-1mib-fallback`) compute **different proof-of-work hashes**, and a node without `liboqs` cannot verify `sig_version = 2` transactions. `sync_from_peers()` rejects peers whose `pow_backend` or `ml_dsa_65_backend` is missing or differs from the local node, and you should confirm `GET /status` matches (including `randomx_seed_mode: "epoch-rotated"`) on every machine before starting a trial.
 - **Private-LAN Transport Only:** Python nodes support strict RFC 5280 TLS (`--tls-cert`, `--tls-key`, `--tls-ca`), shared P2P/mine tokens (`--p2p-token`, `--mine-token`), per-IP rate limiting (`--rate-limit`), async background broadcast, `GET /peers` discovery (capped at `32` peers), and background auto-sync (`--sync-interval`, default `10.0s`). The Rust core implements `CC01` binary TCP P2P with peer caps, subnet bucketing, header-first IBD, compact block relay, and DNS seed resolution, but has **not** yet been tested across separate machines or the public internet.
-- **Wallet Seeded ML-DSA-65 Limit:** `chronocoin-rs/src/wallet.rs` embeds the official 2,048-word BIP-39 English wordlist and derives full deterministic `v1` (`secp256k1`) keys, but `v2` (`ML-DSA-65`) currently outputs 32-byte seed material (`ξ`) only because the linked `liboqs` (`OQS_SIG_keypair` / `OQS_SIG_ml_dsa_65_keypair`) does not export a seeded `KeyGen_internal(ξ)` or `OQS_SIG_keypair_derand` function.
+- **Rust Wallet & Keystore Prototype Limits:** `chronocoin-rs/src/wallet.rs` derives deterministic `v1` (`secp256k1`) and seeded `v2` (`ML-DSA-65` via pure-Rust `fips204::ml_dsa_65::KG::keygen_from_seed`) keys and saves them in the `CK01` encrypted keystore (`PBKDF2-HMAC-SHA256` 600k rounds + HMAC-SHA256 CTR Encrypt-then-MAC, atomic `chmod 0600`). Both `fips204` and `CK01` are experimental, unaudited prototype implementations; replace `CK01` with an audited AEAD (AES-256-GCM / ChaCha20-Poly1305) and Argon2id before any real-value use.
 - **No Audit / No Real Value:** Neither the Python prototype nor the Rust core has undergone an independent security or cryptography audit.
 
 ## Protocol Docs, Vectors & CI
@@ -57,7 +57,7 @@ Both scripts create `.venv`, install `requirements.txt` (`coincurve==21.0.0`), a
 - **Storage (`storage.rs`):** Atomic append/replace `blocks.bin` with `sha256d` checksums and crash-tail truncation, plus deterministic atomic `state.bin` (`CS01`) snapshot index (`BTreeMap`, `sha256d` checksum, temp-file + `fsync` + `rename`).
 - **Mempool & Compact Relay (`mempool.rs`, `compact.rs`):** Fee-rate-ordered PQC-aware mempool (`4 MiB` cap, `16`/sender, `100`/KB floor, lowest-fee-rate eviction) and compact block relay codec with 6-byte short txids and mempool reconstruction.
 - **Binary TCP P2P (`p2p.rs`):** `CC01` framed `Hello` handshake (`chain_id`, `genesis_hash`), `GetBlocks`/`Block`, `GetHeaders`/`Headers` (header-first IBD), `GetCompactBlock`/`CompactBlock`/`GetBlockTxns`/`BlockTxns`, `GetPeers`/`Peers` gossip, inbound/outbound caps (`24`/`8`), `/16` IPv4 (`/32` IPv6) subnet bucketing (`4`/subnet), exponential reconnect backoff (`2s..300s`), and DNS seed resolver (`DEFAULT_DNS_SEEDS` empty until independent operators deploy seeds).
-- **HD Wallet & Fuzzing (`wallet.rs`, `bip39_english.txt`, `tests/fuzz_parsers.rs`):** Canonical 2,048-word BIP-39 English wordlist validator/encoder (SHA-256 `2f5eed53...dbda`), RFC 2104 HMAC-SHA256, PBKDF2-HMAC-SHA256 (`2,048` rounds), deterministic `v1` `secp256k1` derivation + `v2` `ξ` seed material, and zero-dependency adversarial parser fuzz harness.
+- **HD Wallet, Keystore & Fuzzing (`wallet.rs`, `bip39_english.txt`, `tests/fuzz_parsers.rs`):** Canonical 2,048-word BIP-39 English wordlist validator/encoder (SHA-256 `2f5eed53...dbda`), RFC 2104 HMAC-SHA256, PBKDF2-HMAC-SHA256 (`2,048` rounds), deterministic `v1` `secp256k1` + seeded `v2` `ML-DSA-65` (`fips204` `KeyGen_internal(ξ)`, parity-tested with `liboqs`), `CK01` encrypted keystore (`chmod 0600`), and zero-dependency adversarial parser fuzz harness.
 
 ## Verified 3-Machine Private-LAN Trial (2026-12-22)
 
@@ -88,7 +88,9 @@ cargo run -- status --data-dir ./rs_data
 # Generate / verify BIP-39 mnemonic & derive v1 account (+ v2 seed xi)
 cargo run -- wallet new --words 12
 cargo run -- wallet verify --mnemonic "<WORDS>"
-cargo run -- wallet derive-v1 --mnemonic "<WORDS>" --account 0 --index 0
+CHRONOCOIN_KEYSTORE_PASS="<PASS>" cargo run -- wallet derive-v1 --mnemonic "<WORDS>" --account 0 --index 0 --out wallet_v1.bin
+CHRONOCOIN_KEYSTORE_PASS="<PASS>" cargo run -- wallet derive-v2 --mnemonic "<WORDS>" --account 0 --index 0 --out wallet_v2.bin
+CHRONOCOIN_KEYSTORE_PASS="<PASS>" cargo run -- wallet unlock --file wallet_v2.bin
 
 # Keygen, mine, serve, and sync over CC01 binary TCP
 cargo run -- keygen --version 2
