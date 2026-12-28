@@ -3,13 +3,15 @@
 //! Subcommands:
 //!   status --data-dir <dir>
 //!   mine   --data-dir <dir> --miner <addr> [--count <n>]
-//!   keygen --version <1|2>
+//!   keygen --version <1|2> [--out <keystore>]
 //!   wallet new [--words <12|24>]
 //!   wallet verify --mnemonic "<words>"
-//!   wallet derive-v1 --mnemonic "<words>" [--passphrase <p>] [--account <n>] [--index <n>]
+//!   wallet derive-v1 --mnemonic "<words>" [--out <keystore>] [--passphrase <p>] [--account <n>] [--index <n>]
+//!   wallet unlock --file <keystore>
 //!   serve  --data-dir <dir> [--bind <host:port>] [--peer <host:port>]
 //!   sync   --data-dir <dir> --peer <host:port>
 
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,8 +24,9 @@ use chronocoin_core::native::{MlDsa65, RandomXLight};
 use chronocoin_core::p2p::P2pNode;
 use chronocoin_core::storage::{load_or_init_chain, BlockStore, StateSnapshot};
 use chronocoin_core::wallet::{
-    derive_v1_account, derive_v2_key_seed, entropy_to_bip39_mnemonic, seed_from_bip39_mnemonic,
-    validate_bip39_mnemonic,
+    derive_v1_account, derive_v2_key_seed, entropy_to_bip39_mnemonic, load_keystore_file,
+    save_keystore_file, seed_from_bip39_mnemonic, validate_bip39_mnemonic, KeystoreEntry,
+    DEFAULT_KEYSTORE_ITERATIONS,
 };
 use k256::ecdsa::SigningKey;
 
@@ -59,16 +62,27 @@ fn flag_values(args: &[String], flag: &str) -> Vec<String> {
     out
 }
 
+fn require_keystore_pass() -> String {
+    match std::env::var("CHRONOCOIN_KEYSTORE_PASS") {
+        Ok(p) if !p.is_empty() => p,
+        _ => {
+            eprintln!("CHRONOCOIN_KEYSTORE_PASS env var must be set and non-empty for encrypted keystore files");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn print_usage() {
     eprintln!(
         "chronocoin-core (experimental, unaudited testnet prototype)\n\n\
          Usage:\n\
            chronocoin-core status --data-dir <DIR>\n\
            chronocoin-core mine   --data-dir <DIR> --miner <ADDR> [--count <N>]\n\
-           chronocoin-core keygen --version <1|2>\n\
+           chronocoin-core keygen --version <1|2> [--out <KEYSTORE>]\n\
            chronocoin-core wallet new [--words <12|24>]\n\
            chronocoin-core wallet verify --mnemonic \"<WORDS>\"\n\
-           chronocoin-core wallet derive-v1 --mnemonic \"<WORDS>\" [--passphrase <P>] [--account <N>] [--index <N>]\n\
+           chronocoin-core wallet derive-v1 --mnemonic \"<WORDS>\" [--out <KEYSTORE>] [--passphrase <P>] [--account <N>] [--index <N>]\n\
+           chronocoin-core wallet unlock --file <KEYSTORE>\n\
            chronocoin-core serve  --data-dir <DIR> [--bind <HOST:PORT>] [--peer <HOST:PORT> ...]\n\
            chronocoin-core sync   --data-dir <DIR> --peer <HOST:PORT>"
     );
@@ -319,6 +333,7 @@ fn main() {
                     let index: u32 = flag_value(sub_args, "--index")
                         .map(|s| s.parse().expect("invalid --index"))
                         .unwrap_or(0);
+                    let out_path = flag_value(sub_args, "--out");
                     let master_seed = match seed_from_bip39_mnemonic(&phrase, &passphrase) {
                         Ok(s) => s,
                         Err(e) => {
@@ -333,10 +348,48 @@ fn main() {
                     println!("index:         {index}");
                     println!("v1_address:    {addr}");
                     println!("v1_public_key: {}", hex::encode(&spki));
-                    println!("v1_secret_key: {}", hex::encode(sk.to_bytes()));
-                    println!("v2_seed_xi:    {}", hex::encode(v2_xi));
-                    eprintln!("WARNING: Store secret keys and seeds securely. Never commit or share them.");
+                    if let Some(path) = out_path {
+                        let ks_pass = require_keystore_pass();
+                        let entry = KeystoreEntry {
+                            sig_version: 1,
+                            address: addr,
+                            public_key: spki,
+                            secret_key: sk.to_bytes().to_vec(),
+                        };
+                        save_keystore_file(
+                            Path::new(&path),
+                            &entry,
+                            &ks_pass,
+                            DEFAULT_KEYSTORE_ITERATIONS,
+                        )
+                        .expect("save encrypted keystore");
+                        println!("saved_keystore: {path} (CK01, chmod 0600)");
+                    } else {
+                        println!("v1_secret_key: {}", hex::encode(sk.to_bytes()));
+                        println!("v2_seed_xi:    {}", hex::encode(v2_xi));
+                        eprintln!("WARNING: Store secret keys securely (or pass --out <FILE> with CHRONOCOIN_KEYSTORE_PASS).");
+                    }
                     eprintln!("NOTE: v2_seed_xi is deterministic seed material only; linked liboqs does not export seeded ML-DSA-65 KeyGen_internal(xi).");
+                }
+                "unlock" => {
+                    let path = flag_value(sub_args, "--file").unwrap_or_else(|| {
+                        eprintln!("--file <KEYSTORE> is required");
+                        std::process::exit(1);
+                    });
+                    let ks_pass = require_keystore_pass();
+                    match load_keystore_file(Path::new(&path), &ks_pass) {
+                        Ok(entry) => {
+                            println!("valid:            true");
+                            println!("sig_version:      {}", entry.sig_version);
+                            println!("address:          {}", entry.address);
+                            println!("public_key_bytes: {}", entry.public_key.len());
+                            println!("secret_key_bytes: {}", entry.secret_key.len());
+                        }
+                        Err(e) => {
+                            eprintln!("unlock failed: {e}");
+                            std::process::exit(1);
+                        }
+                    }
                 }
                 _ => {
                     print_usage();
@@ -348,6 +401,7 @@ fn main() {
             let ver: u8 = flag_value(rest, "--version")
                 .map(|s| s.parse().expect("invalid --version"))
                 .unwrap_or(2);
+            let out_path = flag_value(rest, "--out");
             match ver {
                 1 => {
                     let mut seed = [0u8; 32];
@@ -359,8 +413,26 @@ fn main() {
                     println!("sig_version:   1 (ECDSA secp256k1)");
                     println!("address:       {addr}");
                     println!("public_key:    {}", hex::encode(&spki));
-                    println!("secret_key:    {}", hex::encode(seed));
-                    eprintln!("WARNING: Store secret_key securely. Never commit or share it.");
+                    if let Some(path) = out_path {
+                        let ks_pass = require_keystore_pass();
+                        let entry = KeystoreEntry {
+                            sig_version: 1,
+                            address: addr,
+                            public_key: spki,
+                            secret_key: seed.to_vec(),
+                        };
+                        save_keystore_file(
+                            Path::new(&path),
+                            &entry,
+                            &ks_pass,
+                            DEFAULT_KEYSTORE_ITERATIONS,
+                        )
+                        .expect("save encrypted keystore");
+                        println!("saved_keystore: {path} (CK01, chmod 0600)");
+                    } else {
+                        println!("secret_key:    {}", hex::encode(seed));
+                        eprintln!("WARNING: Store secret_key securely (or pass --out <FILE> with CHRONOCOIN_KEYSTORE_PASS).");
+                    }
                 }
                 2 => {
                     let mldsa = MlDsa65::load().expect("load native liboqs");
@@ -370,9 +442,27 @@ fn main() {
                     println!("address:       {addr}");
                     println!("public_key_bytes: {}", pk.len());
                     println!("secret_key_bytes: {}", sk.len());
-                    println!("public_key:    {}", hex::encode(&pk));
-                    println!("secret_key:    {}", hex::encode(&sk));
-                    eprintln!("WARNING: Store secret_key securely. Never commit or share it.");
+                    if let Some(path) = out_path {
+                        let ks_pass = require_keystore_pass();
+                        let entry = KeystoreEntry {
+                            sig_version: 2,
+                            address: addr,
+                            public_key: pk,
+                            secret_key: sk,
+                        };
+                        save_keystore_file(
+                            Path::new(&path),
+                            &entry,
+                            &ks_pass,
+                            DEFAULT_KEYSTORE_ITERATIONS,
+                        )
+                        .expect("save encrypted keystore");
+                        println!("saved_keystore: {path} (CK01, chmod 0600)");
+                    } else {
+                        println!("public_key:    {}", hex::encode(&pk));
+                        println!("secret_key:    {}", hex::encode(&sk));
+                        eprintln!("WARNING: Store secret_key securely (or pass --out <FILE> with CHRONOCOIN_KEYSTORE_PASS).");
+                    }
                 }
                 other => {
                     eprintln!("unsupported --version {other} (use 1 or 2)");

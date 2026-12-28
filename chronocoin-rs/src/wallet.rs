@@ -238,6 +238,299 @@ pub fn derive_v2_key_seed(master_seed: &[u8; 32], account: u32, index: u32) -> [
     derive_child_seed(master_seed, 2, account, index)
 }
 
+// ---------------------------------------------------------------------------
+// Encrypted Keystore (`CK01` binary format, zero extra dependencies)
+//
+// Format:
+//   magic: "CK01" (4B) | version: u16 LE (1) | iterations: u32 LE |
+//   salt: 16B | nonce: 16B | ct_len: u32 LE | ciphertext (ct_len B) | mac: 32B
+//
+// KDF: PBKDF2-HMAC-SHA256 (default 600,000 rounds; block 1 -> enc_key, block 2 -> mac_key).
+// Cipher: Counter-mode HMAC-SHA256 PRF keystream XOR.
+// Auth: Encrypt-then-MAC (`HMAC-SHA256(mac_key, header..ciphertext)`), constant-time verify.
+//
+// NOTE (honest limit): Experimental prototype keystore with zero extra crate dependencies.
+// Before any real-value use, replace with an audited AEAD (AES-256-GCM / ChaCha20-Poly1305)
+// and memory-hard KDF (Argon2id).
+// ---------------------------------------------------------------------------
+
+pub const KEYSTORE_MAGIC: [u8; 4] = *b"CK01";
+pub const KEYSTORE_VERSION: u16 = 1;
+pub const DEFAULT_KEYSTORE_ITERATIONS: u32 = 600_000;
+const MAX_KEYSTORE_BYTES: usize = 64 * 1024;
+const KEYSTORE_HEADER_LEN: usize = 4 + 2 + 4 + 16 + 16 + 4; // 46 bytes
+const KEYSTORE_MAC_LEN: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeystoreEntry {
+    pub sig_version: u16,
+    pub address: String,
+    pub public_key: Vec<u8>,
+    pub secret_key: Vec<u8>,
+}
+
+fn pbkdf2_hmac_sha256_block(password: &[u8], salt: &[u8], iterations: u32, block_idx: u32) -> [u8; 32] {
+    let iters = iterations.max(1);
+    let mut salt_block = Vec::with_capacity(salt.len() + 4);
+    salt_block.extend_from_slice(salt);
+    salt_block.extend_from_slice(&block_idx.to_be_bytes());
+    let mut u = hmac_sha256(password, &salt_block);
+    let mut dk = u;
+    for _ in 1..iters {
+        u = hmac_sha256(password, &u);
+        for i in 0..32 {
+            dk[i] ^= u[i];
+        }
+    }
+    dk
+}
+
+fn derive_keystore_keys(passphrase: &str, salt: &[u8; 16], iterations: u32) -> ([u8; 32], [u8; 32]) {
+    let enc_key = pbkdf2_hmac_sha256_block(passphrase.as_bytes(), salt, iterations, 1);
+    let mac_key = pbkdf2_hmac_sha256_block(passphrase.as_bytes(), salt, iterations, 2);
+    (enc_key, mac_key)
+}
+
+fn xor_keystream(enc_key: &[u8; 32], nonce: &[u8; 16], input: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; input.len()];
+    let mut counter: u64 = 0;
+    let mut offset = 0usize;
+    let mut msg = [0u8; 24];
+    msg[..16].copy_from_slice(nonce);
+    while offset < input.len() {
+        msg[16..].copy_from_slice(&counter.to_le_bytes());
+        let block = hmac_sha256(enc_key, &msg);
+        let take = (input.len() - offset).min(32);
+        for i in 0..take {
+            out[offset + i] = input[offset + i] ^ block[i];
+        }
+        offset += take;
+        counter += 1;
+    }
+    out
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn encode_keystore_payload(entry: &KeystoreEntry) -> Result<Vec<u8>, &'static str> {
+    let addr_bytes = entry.address.as_bytes();
+    if entry.public_key.len() > MAX_KEYSTORE_BYTES
+        || entry.secret_key.len() > MAX_KEYSTORE_BYTES
+        || addr_bytes.len() > 256
+    {
+        return Err("keystore entry exceeds size bounds");
+    }
+    let mut buf =
+        Vec::with_capacity(2 + 4 + entry.public_key.len() + 4 + entry.secret_key.len() + 2 + addr_bytes.len());
+    buf.extend_from_slice(&entry.sig_version.to_le_bytes());
+    buf.extend_from_slice(&(entry.public_key.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&entry.public_key);
+    buf.extend_from_slice(&(entry.secret_key.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&entry.secret_key);
+    buf.extend_from_slice(&(addr_bytes.len() as u16).to_le_bytes());
+    buf.extend_from_slice(addr_bytes);
+    if buf.len() > MAX_KEYSTORE_BYTES {
+        return Err("keystore payload exceeds MAX_KEYSTORE_BYTES");
+    }
+    Ok(buf)
+}
+
+fn decode_keystore_payload(buf: &[u8]) -> Result<KeystoreEntry, &'static str> {
+    let mut off = 0usize;
+    if buf.len() < 2 {
+        return Err("keystore payload truncated");
+    }
+    let sig_version = u16::from_le_bytes([buf[0], buf[1]]);
+    off += 2;
+
+    if off + 4 > buf.len() {
+        return Err("keystore pubkey len truncated");
+    }
+    let pk_len = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+    off += 4;
+    if pk_len > MAX_KEYSTORE_BYTES || off + pk_len > buf.len() {
+        return Err("keystore pubkey truncated");
+    }
+    let public_key = buf[off..off + pk_len].to_vec();
+    off += pk_len;
+
+    if off + 4 > buf.len() {
+        return Err("keystore secret key len truncated");
+    }
+    let sk_len = u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
+    off += 4;
+    if sk_len > MAX_KEYSTORE_BYTES || off + sk_len > buf.len() {
+        return Err("keystore secret key truncated");
+    }
+    let secret_key = buf[off..off + sk_len].to_vec();
+    off += sk_len;
+
+    if off + 2 > buf.len() {
+        return Err("keystore address len truncated");
+    }
+    let addr_len = u16::from_le_bytes([buf[off], buf[off + 1]]) as usize;
+    off += 2;
+    if addr_len > 256 || off + addr_len != buf.len() {
+        return Err("keystore address invalid length");
+    }
+    let address = std::str::from_utf8(&buf[off..off + addr_len])
+        .map_err(|_| "keystore address invalid utf-8")?
+        .to_owned();
+
+    Ok(KeystoreEntry {
+        sig_version,
+        address,
+        public_key,
+        secret_key,
+    })
+}
+
+/// Encrypt a `KeystoreEntry` into the canonical `CK01` binary Encrypt-then-MAC format.
+pub fn encrypt_keystore(
+    entry: &KeystoreEntry,
+    passphrase: &str,
+    salt: &[u8; 16],
+    nonce: &[u8; 16],
+    iterations: u32,
+) -> Result<Vec<u8>, &'static str> {
+    if passphrase.is_empty() {
+        return Err("keystore passphrase must not be empty");
+    }
+    let iters = iterations.max(1);
+    let plaintext = encode_keystore_payload(entry)?;
+    let (enc_key, mac_key) = derive_keystore_keys(passphrase, salt, iters);
+    let ciphertext = xor_keystream(&enc_key, nonce, &plaintext);
+
+    let mut out = Vec::with_capacity(KEYSTORE_HEADER_LEN + ciphertext.len() + KEYSTORE_MAC_LEN);
+    out.extend_from_slice(&KEYSTORE_MAGIC);
+    out.extend_from_slice(&KEYSTORE_VERSION.to_le_bytes());
+    out.extend_from_slice(&iters.to_le_bytes());
+    out.extend_from_slice(salt);
+    out.extend_from_slice(nonce);
+    out.extend_from_slice(&(ciphertext.len() as u32).to_le_bytes());
+    out.extend_from_slice(&ciphertext);
+
+    let mac = hmac_sha256(&mac_key, &out);
+    out.extend_from_slice(&mac);
+    Ok(out)
+}
+
+/// Authenticate (constant-time MAC verify) and decrypt a `CK01` binary keystore.
+pub fn decrypt_keystore(raw: &[u8], passphrase: &str) -> Result<KeystoreEntry, &'static str> {
+    if raw.len() < KEYSTORE_HEADER_LEN + KEYSTORE_MAC_LEN {
+        return Err("keystore file truncated");
+    }
+    if raw[0..4] != KEYSTORE_MAGIC {
+        return Err("invalid keystore magic (expected CK01)");
+    }
+    let version = u16::from_le_bytes([raw[4], raw[5]]);
+    if version != KEYSTORE_VERSION {
+        return Err("unsupported keystore version");
+    }
+    let iterations = u32::from_le_bytes(raw[6..10].try_into().unwrap());
+    if iterations == 0 {
+        return Err("invalid keystore iteration count");
+    }
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&raw[10..26]);
+    let mut nonce = [0u8; 16];
+    nonce.copy_from_slice(&raw[26..42]);
+    let ct_len = u32::from_le_bytes(raw[42..46].try_into().unwrap()) as usize;
+    if ct_len > MAX_KEYSTORE_BYTES {
+        return Err("keystore ciphertext exceeds MAX_KEYSTORE_BYTES");
+    }
+    let expected_total = KEYSTORE_HEADER_LEN
+        .checked_add(ct_len)
+        .and_then(|v| v.checked_add(KEYSTORE_MAC_LEN))
+        .ok_or("keystore length overflow")?;
+    if raw.len() != expected_total {
+        return Err("keystore length mismatch");
+    }
+
+    let body = &raw[..KEYSTORE_HEADER_LEN + ct_len];
+    let given_mac = &raw[KEYSTORE_HEADER_LEN + ct_len..];
+    let (enc_key, mac_key) = derive_keystore_keys(passphrase, &salt, iterations);
+    let expected_mac = hmac_sha256(&mac_key, body);
+    if !ct_eq(&expected_mac, given_mac) {
+        return Err("keystore authentication failed (wrong passphrase or tampered file)");
+    }
+
+    let ciphertext = &raw[KEYSTORE_HEADER_LEN..KEYSTORE_HEADER_LEN + ct_len];
+    let plaintext = xor_keystream(&enc_key, &nonce, ciphertext);
+    decode_keystore_payload(&plaintext)
+}
+
+/// Atomically save an encrypted `CK01` keystore file with `0600` permissions on Unix.
+pub fn save_keystore_file(
+    path: &std::path::Path,
+    entry: &KeystoreEntry,
+    passphrase: &str,
+    iterations: u32,
+) -> Result<(), String> {
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+
+    let mut salt = [0u8; 16];
+    let mut nonce = [0u8; 16];
+    let rc1 = unsafe { libc::getentropy(salt.as_mut_ptr() as *mut libc::c_void, salt.len()) };
+    let rc2 = unsafe { libc::getentropy(nonce.as_mut_ptr() as *mut libc::c_void, nonce.len()) };
+    if rc1 != 0 || rc2 != 0 {
+        return Err("OS entropy failed while generating keystore salt/nonce".to_string());
+    }
+
+    let encoded = encrypt_keystore(entry, passphrase, &salt, &nonce, iterations)
+        .map_err(|e| e.to_string())?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create keystore parent dir failed: {e}"))?;
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        let mut opts = OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts
+            .open(&tmp)
+            .map_err(|e| format!("create temp keystore failed: {e}"))?;
+        f.write_all(&encoded)
+            .map_err(|e| format!("write temp keystore failed: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("fsync temp keystore failed: {e}"))?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod 0600 on keystore failed: {e}"))?;
+    }
+    fs::rename(&tmp, path).map_err(|e| format!("atomic rename keystore failed: {e}"))?;
+    Ok(())
+}
+
+/// Read, verify MAC, and decrypt a `CK01` keystore file from disk.
+pub fn load_keystore_file(
+    path: &std::path::Path,
+    passphrase: &str,
+) -> Result<KeystoreEntry, String> {
+    let raw = std::fs::read(path).map_err(|e| format!("read keystore failed: {e}"))?;
+    decrypt_keystore(&raw, passphrase).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,5 +641,54 @@ mod tests {
             ""
         )
         .is_err());
+    }
+
+    #[test]
+    fn keystore_encrypt_decrypt_roundtrip_and_tamper_reject() {
+        let salt = [0x11u8; 16];
+        let nonce = [0x22u8; 16];
+
+        // v1 (secp256k1: 32B secret key / 88B SPKI public key)
+        let entry_v1 = KeystoreEntry {
+            sig_version: 1,
+            address: "lc1v1_testaddress0000000000000000".to_string(),
+            public_key: vec![0xA1u8; 88],
+            secret_key: vec![0x5Au8; 32],
+        };
+        // Empty passphrase rejected
+        assert!(encrypt_keystore(&entry_v1, "", &salt, &nonce, 1_000).is_err());
+
+        let enc_v1 = encrypt_keystore(&entry_v1, "correct-horse-battery", &salt, &nonce, 1_000).unwrap();
+        assert_eq!(&enc_v1[..4], b"CK01");
+        let dec_v1 = decrypt_keystore(&enc_v1, "correct-horse-battery").unwrap();
+        assert_eq!(dec_v1, entry_v1);
+
+        // Wrong passphrase rejected
+        assert!(decrypt_keystore(&enc_v1, "wrong-passphrase").is_err());
+
+        // Single-bit flips at header, salt, nonce, ciphertext, and MAC rejected
+        for idx in [0, 4, 6, 10, 26, KEYSTORE_HEADER_LEN, enc_v1.len() - 1] {
+            let mut tampered = enc_v1.clone();
+            tampered[idx] ^= 0x01;
+            assert!(
+                decrypt_keystore(&tampered, "correct-horse-battery").is_err(),
+                "tamper at byte {idx} was not rejected"
+            );
+        }
+
+        // Truncation rejected
+        assert!(decrypt_keystore(&enc_v1[..enc_v1.len() - 1], "correct-horse-battery").is_err());
+        assert!(decrypt_keystore(&enc_v1[..10], "correct-horse-battery").is_err());
+
+        // v2 (ML-DSA-65: 4,032B secret key / 1,952B public key)
+        let entry_v2 = KeystoreEntry {
+            sig_version: 2,
+            address: "lc1v2_pqcaddress00000000000000000".to_string(),
+            public_key: (0..1_952).map(|i| (i % 251) as u8).collect(),
+            secret_key: (0..4_032).map(|i| (i % 241) as u8).collect(),
+        };
+        let enc_v2 = encrypt_keystore(&entry_v2, "pqc-test-pass", &salt, &nonce, 1_000).unwrap();
+        let dec_v2 = decrypt_keystore(&enc_v2, "pqc-test-pass").unwrap();
+        assert_eq!(dec_v2, entry_v2);
     }
 }
