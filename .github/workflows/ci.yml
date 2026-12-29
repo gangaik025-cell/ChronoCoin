@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,9 +15,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust-macos-full:
-    name: Rust full suite + Python tests (macOS arm64)
-    runs-on: macos-latest
+  rust-linux-full:
+    name: Rust full suite + Python tests (Linux x86_64)
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -59,15 +60,32 @@ jobs:
       - name: Run Python test suite
         run: python3 -m unittest discover -s tests -p "test_*.py" -v
 
-  rust-linux-portable:
-    name: Rust portable checks (Linux x86_64)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: chronocoin-rs
+  rust-macos-manual:
+    name: Rust full suite + Python tests (macOS arm64, manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python3 -m pip install -r requirements.txt
+
+      - name: Cache native libraries (RandomX + liboqs)
+        id: cache-native
+        uses: actions/cache@v4
+        with:
+          path: localchain/native
+          key: native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_native.sh') }}
+
+      - name: Build native libraries (RandomX + liboqs ML-DSA-65)
+        if: steps.cache-native.outputs.cache-hit != 'true'
+        run: bash scripts/build_native.sh
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -77,17 +95,13 @@ jobs:
         with:
           workspaces: chronocoin-rs
 
-      - name: Check compilation of all targets
-        run: cargo check --all-targets
-
-      - name: Run library unit tests
-        run: cargo test --lib
-
-      - name: Run cross-language protocol vector tests
-        run: cargo test --test protocol_vectors
-
-      - name: Run deterministic adversarial parser fuzz harness
-        run: cargo test --test fuzz_parsers
+      - name: Run full Rust test suite
+        working-directory: chronocoin-rs
+        run: cargo test
 
       - name: Build release binary
+        working-directory: chronocoin-rs
         run: cargo build --release
+
+      - name: Run Python test suite
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
